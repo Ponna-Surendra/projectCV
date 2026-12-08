@@ -345,12 +345,11 @@ export default function App() {
             </div>
             <button
               type="button"
-              className="btn btn-ghost btn-icon-only"
+              className="btn btn-secondary logout-box-btn"
               onClick={handleLogout}
-              title="Logout"
-              aria-label="Logout"
             >
-              <LogOut size={16} />
+              <LogOut size={15} />
+              <span>Logout</span>
             </button>
           </div>
         </header>
