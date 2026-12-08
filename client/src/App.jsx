@@ -9,7 +9,6 @@ import {
   Pencil,
   Plus,
   RefreshCw,
-  ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import { authApi, sfApi } from './api.js';
@@ -38,7 +37,7 @@ function formatCellValue(value, fieldMeta) {
 
 export default function App() {
   const [authLoading, setAuthLoading] = useState(true);
-  const [auth, setAuth] = useState({ authenticated: false, user: null, instanceUrl: null, loginUrl: null });
+  const [auth, setAuth] = useState({ authenticated: false, user: null, instanceUrl: null });
   const [authError, setAuthError] = useState('');
 
   const [selectedObject, setSelectedObject] = useState('Account');
@@ -211,7 +210,7 @@ export default function App() {
 
   const handleLogout = async () => {
     await authApi.logout();
-    setAuth({ authenticated: false, user: null, instanceUrl: null, loginUrl: auth.loginUrl });
+    setAuth({ authenticated: false, user: null, instanceUrl: null });
     setRecords([]);
     setDescribeData(null);
   };
@@ -250,6 +249,54 @@ export default function App() {
     );
   }
 
+  if (!auth.authenticated) {
+    return (
+      <main className="login-split">
+        <section className="login-left">
+          <div className="login-box">
+            <div className="sf-cloud-mark" aria-hidden="true">
+              <Cloud size={38} />
+              <span>salesforce</span>
+            </div>
+
+            <div className="login-form-card">
+              <h1 className="login-title">Sign In</h1>
+
+              {authError && <div className="alert alert-error">{authError}</div>}
+
+              <a className="btn btn-primary btn-lg login-cta" href={authApi.getLoginUrl()}>
+                <LogIn size={18} />
+                Login with Salesforce
+              </a>
+            </div>
+          </div>
+        </section>
+
+        <section className="login-right" aria-hidden="true">
+          <div className="login-orb orb-one" />
+          <div className="login-orb orb-two" />
+          <div className="login-visual-card">
+            <div className="visual-dot-row">
+              <span />
+              <span />
+              <span />
+            </div>
+            <div className="visual-bars">
+              <div className="vbar vbar-lg" />
+              <div className="vbar vbar-md" />
+              <div className="vbar vbar-sm" />
+            </div>
+            <div className="visual-cards">
+              <div className="vcard" />
+              <div className="vcard" />
+              <div className="vcard" />
+            </div>
+          </div>
+        </section>
+      </main>
+    );
+  }
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -259,68 +306,28 @@ export default function App() {
           </div>
           <div>
             <h1>Salesforce CRUD Explorer</h1>
-            <p>OAuth 2.0 External Client App · Standard Objects Manager</p>
+            <p>Standard Objects Manager</p>
           </div>
         </div>
 
-        {auth.authenticated ? (
-          <div className="user-bar">
-            <div className="user-chip" title={auth.instanceUrl || ''}>
-              <span className="dot-online" />
-              <span>{auth.user?.displayName || auth.user?.username || 'Connected'}</span>
-              {auth.instanceUrl && (
-                <span className="muted-sm mono">
-                  · {auth.instanceUrl.replace(/^https?:\/\//, '')}
-                </span>
-              )}
-            </div>
-            <button type="button" className="btn btn-secondary btn-sm" onClick={handleLogout}>
-              <LogOut size={15} />
-              Logout
-            </button>
+        <div className="user-bar">
+          <div className="user-chip" title={auth.instanceUrl || ''}>
+            <span className="dot-online" />
+            <span>{auth.user?.displayName || auth.user?.username || 'Connected'}</span>
+            {auth.instanceUrl && (
+              <span className="muted-sm mono">
+                · {auth.instanceUrl.replace(/^https?:\/\//, '')}
+              </span>
+            )}
           </div>
-        ) : (
-          <a className="btn btn-primary btn-sm" href={authApi.getLoginUrl()}>
-            <LogIn size={15} />
-            Login with Salesforce
-          </a>
-        )}
+          <button type="button" className="btn btn-secondary btn-sm" onClick={handleLogout}>
+            <LogOut size={15} />
+            Logout
+          </button>
+        </div>
       </header>
 
-      {!auth.authenticated ? (
-        <main className="login-wrapper">
-          <div className="login-card">
-            <div className="login-badge">
-              <ShieldCheck size={15} />
-              OAuth 2.0 Authorization Code + PKCE
-            </div>
-            <h2>Connect to Your Salesforce Org</h2>
-            <p>
-              Sign in via your External Client App to view, create, update, and delete{' '}
-              <strong>Account</strong>, <strong>Opportunity</strong>, <strong>Lead</strong>,{' '}
-              <strong>Contact</strong>, and <strong>Case</strong> records directly.
-            </p>
-
-            {authError && <div className="alert alert-error">{authError}</div>}
-
-            <a className="btn btn-primary btn-lg" href={authApi.getLoginUrl()}>
-              <LogIn size={18} />
-              Login with Salesforce
-            </a>
-
-            <div className="login-meta">
-              <div>
-                <strong>Org Domain:</strong>{' '}
-                <span className="mono">{auth.loginUrl || 'Configured in server/.env'}</span>
-              </div>
-              <div>
-                <strong>OAuth Flow:</strong> Secure server-side token exchange with automatic refresh
-              </div>
-            </div>
-          </div>
-        </main>
-      ) : (
-        <main className="main-container">
+      <main className="main-container">
           {toast && (
             <div className="alert alert-success">
               <span>{toast}</span>
@@ -509,7 +516,6 @@ export default function App() {
             </div>
           </section>
         </main>
-      )}
 
       {modalState && describeData && (
         <RecordModal
