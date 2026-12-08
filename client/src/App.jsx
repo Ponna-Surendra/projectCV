@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ChevronLeft,
@@ -98,6 +98,7 @@ export default function App() {
 
   const [modalState, setModalState] = useState(null); // { mode, record }
 
+  const tableScrollRef = useRef(null);
   const PAGE_SIZE = 20;
 
   const isObjectView = activeView !== 'Home';
@@ -212,13 +213,13 @@ export default function App() {
   const handlePrevPage = () => {
     if (!selectedObject || currentPage === 0 || loadingRecords) return;
     loadPage(selectedObject, selectedFields, currentPage - 1, pageCursors);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    tableScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleNextPage = () => {
     if (!selectedObject || !hasMore || loadingRecords) return;
     loadPage(selectedObject, selectedFields, currentPage + 1, pageCursors);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    tableScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleApplyFields = (newFields) => {
@@ -433,7 +434,7 @@ export default function App() {
           <HomeView userName={userName} />
         ) : (
           <section className="table-surface">
-            <div className="table-scroll">
+            <div className="table-scroll" ref={tableScrollRef}>
               {loadingDescribe || loadingRecords ? (
                 <div className="center-spinner">
                   <Loader2 className="spin" size={24} />
