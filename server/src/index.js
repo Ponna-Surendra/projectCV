@@ -3,13 +3,12 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import express from 'express';
 import cors from 'cors';
-import session from 'express-session';
+import serverless from 'serverless-http';
 import { config, validateConfig } from './config.js';
+import { createCookieSession } from './cookieSession.js';
 import authRoutes from './routes/auth.js';
 import salesforceRoutes from './routes/salesforce.js';
 import { SalesforceApiError } from './salesforceClient.js';
-
-validateConfig();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -17,6 +16,14 @@ const clientDistPath = path.resolve(__dirname, '../../client/dist');
 
 const app = express();
 app.set('trust proxy', 1);
+
+// Normalize Netlify Functions prefix if present
+app.use((req, _res, next) => {
+  if (req.url.startsWith('/.netlify/functions/server')) {
+    req.url = req.url.replace(/^\/\.netlify\/functions\/server/, '') || '/';
+  }
+  next();
+});
 
 const isHttpsFrontend = config.frontendUrl.startsWith('https://');
 const isCrossOrigin = isHttpsFrontend && !config.sfRedirectUri.startsWith(config.frontendUrl);
@@ -31,21 +38,26 @@ app.use(
 app.use(express.json({ limit: '1mb' }));
 
 app.use(
-  session({
+  createCookieSession({
     secret: config.sessionSecret,
-    resave: false,
-    saveUninitialized: false,
-    cookie: {
-      httpOnly: true,
-      sameSite: isCrossOrigin ? 'none' : 'lax',
-      secure: isHttpsFrontend,
-      maxAge: 8 * 60 * 60 * 1000,
-    },
+    sameSite: isCrossOrigin ? 'None' : 'Lax',
+    secure: isHttpsFrontend,
   })
 );
 
 app.get('/health', (req, res) => {
   res.json({ status: 'ok', apiVersion: config.sfApiVersion });
+});
+
+app.use((req, res, next) => {
+  if (req.path.startsWith('/auth') || req.path.startsWith('/api')) {
+    try {
+      validateConfig();
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
+    }
+  }
+  return next();
 });
 
 app.use('/auth', authRoutes);
@@ -75,7 +87,14 @@ app.use((err, req, res, _next) => {
   });
 });
 
-app.listen(config.port, () => {
-  console.log(`Salesforce CRUD backend running on http://localhost:${config.port}`);
-  console.log(`OAuth Redirect URI: ${config.sfRedirectUri}`);
-});
+const isServerless = Boolean(process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME);
+if (!isServerless) {
+  validateConfig();
+  app.listen(config.port, () => {
+    console.log(`Salesforce CRUD backend running on http://localhost:${config.port}`);
+    console.log(`OAuth Redirect URI: ${config.sfRedirectUri}`);
+  });
+}
+
+export const handler = serverless(app);
+export default app;

@@ -21,18 +21,20 @@ function requireAuth(req, res, next) {
 
 router.use(requireAuth);
 
+const describeCache = new Map();
+
 async function getDescribeCached(req, objectName) {
-  req.session.describeCache = req.session.describeCache || {};
-  const cached = req.session.describeCache[objectName];
+  const cacheKey = `${req.session.sf.instanceUrl}:${objectName}`;
+  const cached = describeCache.get(cacheKey);
   if (cached && Date.now() - cached.fetchedAt < 5 * 60 * 1000) {
     return cached.data;
   }
   const rawDescribe = await sfRequest(req, `/sobjects/${objectName}/describe`);
   const mapped = mapDescribeFields(rawDescribe, objectName);
-  req.session.describeCache[objectName] = {
+  describeCache.set(cacheKey, {
     fetchedAt: Date.now(),
     data: mapped,
-  };
+  });
   return mapped;
 }
 

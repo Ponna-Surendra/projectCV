@@ -1,7 +1,22 @@
 [build]
-  base = "client"
-  command = "npm install && npm run build"
-  publish = "dist"
+  command = "npm run build"
+  functions = "netlify/functions"
+  publish = "client/dist"
+
+[functions]
+  node_bundler = "esbuild"
+
+[[redirects]]
+  from = "/auth/*"
+  to = "/.netlify/functions/server/auth/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/*"
+  to = "/.netlify/functions/server/api/:splat"
+  status = 200
+  force = true
 
 [[redirects]]
   from = "/*"

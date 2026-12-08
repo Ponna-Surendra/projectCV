@@ -94,7 +94,6 @@ router.post('/logout', async (req, res) => {
   await revokeSalesforceToken(token);
 
   req.session.destroy(() => {
-    res.clearCookie('connect.sid');
     res.json({ success: true });
   });
 });
