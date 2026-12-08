@@ -7,6 +7,7 @@ import serverless from 'serverless-http';
 import { config, validateConfig } from './config.js';
 import { createCookieSession } from './cookieSession.js';
 import authRoutes from './routes/auth.js';
+import agentRoutes from './routes/agent.js';
 import salesforceRoutes from './routes/salesforce.js';
 import { SalesforceApiError } from './salesforceClient.js';
 
@@ -61,6 +62,7 @@ app.use((req, res, next) => {
 });
 
 app.use('/auth', authRoutes);
+app.use('/api/agent', agentRoutes);
 app.use('/api', salesforceRoutes);
 
 if (!isServerless) {

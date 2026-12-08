@@ -768,21 +768,211 @@ tbody tr:hover td.sticky-col {
   animation: fadeUp 0.2s ease-out;
 }
 
-/* Home View */
+/* Home View - Agentforce Hero Chat */
 .home-view {
-  min-height: 360px;
-  padding: 48px 24px;
-  display: grid;
-  place-items: center;
-  text-align: center;
+  padding: 22px 24px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
 }
 
-.home-welcome-title {
-  margin: 0;
-  font-size: 1.75rem;
-  font-weight: 700;
+.home-greeting-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.home-greeting {
+  font-size: 1rem;
+  font-weight: 600;
   color: var(--text);
-  letter-spacing: -0.02em;
+}
+
+.agent-hero-card {
+  background: linear-gradient(125deg, #004e9e 0%, #0176d3 52%, #0099ea 100%);
+  border-radius: 16px;
+  padding: 36px 24px 38px;
+  text-align: center;
+  color: #ffffff;
+  box-shadow: 0 12px 30px rgba(1, 118, 211, 0.22);
+}
+
+.agent-hero-header {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.agent-hero-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.18);
+  display: grid;
+  place-items: center;
+}
+
+.agent-hero-card h2 {
+  margin: 0;
+  font-size: 1.55rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.agent-hero-subtitle {
+  margin: 0 0 24px;
+  font-size: 0.92rem;
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.agent-pill-form {
+  max-width: 680px;
+  margin: 0 auto;
+  background: #ffffff;
+  border-radius: 999px;
+  padding: 6px 6px 6px 22px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-shadow: 0 8px 24px rgba(2, 44, 96, 0.2);
+}
+
+.agent-pill-input {
+  flex: 1;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-family: inherit;
+  font-size: 0.96rem;
+  color: var(--text);
+}
+
+.agent-pill-input::placeholder {
+  color: #64748b;
+}
+
+.agent-send-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: none;
+  background: #0176d3;
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s, transform 0.15s;
+}
+
+.agent-send-btn:hover:not(:disabled) {
+  background: #015ba3;
+  transform: scale(1.04);
+}
+
+.agent-send-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.agent-quick-prompts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.agent-prompt-chip {
+  border: 1px solid var(--border);
+  background: #f8fafc;
+  color: #334155;
+  padding: 6px 13px;
+  border-radius: 999px;
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+
+.agent-prompt-chip:hover:not(:disabled) {
+  background: var(--primary-soft);
+  border-color: #93c5fd;
+  color: var(--primary);
+}
+
+.agent-chat-thread {
+  border: 1px solid var(--border);
+  background: #f8fafc;
+  border-radius: 14px;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-height: 440px;
+  overflow-y: auto;
+}
+
+.chat-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.chat-row.is-user {
+  flex-direction: row-reverse;
+}
+
+.chat-avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.chat-avatar.is-agent {
+  background: #e0f2fe;
+  color: #0369a1;
+}
+
+.chat-avatar.is-user {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.chat-bubble {
+  max-width: 78%;
+  padding: 11px 15px;
+  border-radius: 14px;
+  font-size: 0.9rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.chat-bubble.is-agent {
+  background: #ffffff;
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-top-left-radius: 4px;
+}
+
+.chat-bubble.is-user {
+  background: #0176d3;
+  color: #ffffff;
+  border-top-right-radius: 4px;
+}
+
+.chat-bubble.is-typing {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-muted);
 }
 
 .btn {

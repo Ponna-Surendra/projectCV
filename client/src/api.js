@@ -63,3 +63,20 @@ export const sfApi = {
       method: 'DELETE',
     }),
 };
+
+export const agentApi = {
+  startSession: (tz) =>
+    request('/api/agent/session', {
+      method: 'POST',
+      body: { tz },
+    }),
+  sendMessage: (sessionId, sequenceId, text) =>
+    request('/api/agent/message', {
+      method: 'POST',
+      body: { sessionId, sequenceId, text },
+    }),
+  endSession: (sessionId) =>
+    request(`/api/agent/session/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+    }),
+};
