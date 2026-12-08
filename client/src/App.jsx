@@ -1,21 +1,48 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CheckCircle2,
   Cloud,
   Database,
-  Eye,
   Loader2,
   LogIn,
   LogOut,
-  Pencil,
+  Phone,
   Plus,
   RefreshCw,
-  Trash2,
+  Search,
+  X,
 } from 'lucide-react';
 import { authApi, sfApi } from './api.js';
 import FieldSelector from './components/FieldSelector.jsx';
+import HomeView from './components/HomeView.jsx';
+import ObjectDropdown from './components/ObjectDropdown.jsx';
 import RecordModal from './components/RecordModal.jsx';
+import RowActionMenu from './components/RowActionMenu.jsx';
 
-const STANDARD_OBJECTS = ['Account', 'Opportunity', 'Lead', 'Contact', 'Case'];
+const PILL_VARIANTS = [
+  'pill-blue',
+  'pill-green',
+  'pill-amber',
+  'pill-purple',
+  'pill-teal',
+  'pill-pink',
+];
+
+function getPillClass(value) {
+  const str = String(value);
+  let hash = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    hash = (hash * 31 + str.charCodeAt(i)) >>> 0;
+  }
+  return PILL_VARIANTS[hash % PILL_VARIANTS.length];
+}
+
+function getInitials(name) {
+  if (!name) return 'SF';
+  const parts = String(name).trim().split(/\s+/);
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
 
 function formatCellValue(value, fieldMeta) {
   if (value === null || value === undefined || value === '') return '—';
@@ -35,12 +62,25 @@ function formatCellValue(value, fieldMeta) {
   return String(value);
 }
 
+function SalesforceLogo() {
+  return (
+    <svg viewBox="0 0 48 34" className="sf-logo-svg" aria-hidden="true">
+      <path
+        fill="#00A1E0"
+        d="M19.8 4.4c1.9-2 4.6-3.2 7.6-3.2 4.7 0 8.7 3 10.1 7.2 1.3-.5 2.7-.8 4.2-.8 5.4 0 9.8 4.4 9.8 9.8s-4.4 9.8-9.8 9.8H11.2C5.6 27.2 1 22.6 1 17c0-4.9 3.5-9 8.2-10 .8-3.8 4.2-6.6 8.2-6.6 1 0 1.7.2 2.4.4v3.6z"
+        transform="translate(-1 -1) scale(0.92)"
+      />
+    </svg>
+  );
+}
+
 export default function App() {
   const [authLoading, setAuthLoading] = useState(true);
   const [auth, setAuth] = useState({ authenticated: false, user: null, instanceUrl: null });
   const [authError, setAuthError] = useState('');
 
-  const [selectedObject, setSelectedObject] = useState('Account');
+  const [activeView, setActiveView] = useState('Home'); // 'Home' | 'Lead' | 'Account' | 'Contact' | 'Opportunity' | 'Case'
+  const [searchQuery, setSearchQuery] = useState('');
   const [describeData, setDescribeData] = useState(null);
   const [selectedFields, setSelectedFields] = useState([]);
   const [records, setRecords] = useState([]);
@@ -57,16 +97,28 @@ export default function App() {
 
   const [modalState, setModalState] = useState(null); // { mode, record }
 
-  const scrollContainerRef = useRef(null);
   const sentinelRef = useRef(null);
   const isFetchingMoreRef = useRef(false);
+
+  const isObjectView = activeView !== 'Home';
+  const selectedObject = isObjectView ? activeView : null;
 
   const fieldMap = useMemo(() => {
     const fields = describeData?.fields || [];
     return new Map(fields.map((f) => [f.name, f]));
   }, [describeData]);
 
-  // Check authentication status on mount
+  const filteredRecords = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return records;
+    return records.filter((rec) =>
+      selectedFields.some((fieldName) => {
+        const val = rec[fieldName];
+        return val !== null && val !== undefined && String(val).toLowerCase().includes(q);
+      })
+    );
+  }, [records, searchQuery, selectedFields]);
+
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const errParam = params.get('authError');
@@ -111,11 +163,11 @@ export default function App() {
     }
   }, []);
 
-  // Load object metadata + first 20 records whenever object changes (when authenticated)
   useEffect(() => {
-    if (!auth.authenticated) return;
+    if (!auth.authenticated || !selectedObject) return;
 
     let cancelled = false;
+    setSearchQuery('');
     setLoadingDescribe(true);
     setError('');
     setRecords([]);
@@ -145,7 +197,13 @@ export default function App() {
   }, [auth.authenticated, selectedObject, loadFirstPage]);
 
   const loadNextPage = useCallback(async () => {
-    if (isFetchingMoreRef.current || !hasMore || loadingRecords || selectedFields.length < 5) {
+    if (
+      !selectedObject ||
+      isFetchingMoreRef.current ||
+      !hasMore ||
+      loadingRecords ||
+      selectedFields.length < 5
+    ) {
       return;
     }
 
@@ -176,11 +234,10 @@ export default function App() {
     }
   }, [hasMore, loadingRecords, nextCursor, nextOffset, selectedFields, selectedObject]);
 
-  // Infinite scroll via IntersectionObserver inside the scrollable table container
+  // Full-page scroll pagination: load next 20 records when scrolling near bottom
   useEffect(() => {
     const sentinel = sentinelRef.current;
-    const root = scrollContainerRef.current;
-    if (!sentinel || !root || !hasMore) return;
+    if (!isObjectView || !sentinel || !hasMore) return;
 
     const observer = new IntersectionObserver(
       (entries) => {
@@ -188,22 +245,28 @@ export default function App() {
           loadNextPage();
         }
       },
-      { root, rootMargin: '80px', threshold: 0.1 }
+      { root: null, rootMargin: '120px', threshold: 0.05 }
     );
 
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [hasMore, loadNextPage, records.length]);
+  }, [hasMore, isObjectView, loadNextPage, records.length]);
 
-  const handleTableScroll = (e) => {
-    if (!hasMore || loadingMore || loadingRecords) return;
-    const el = e.currentTarget;
-    if (el.scrollHeight - el.scrollTop - el.clientHeight < 60) {
-      loadNextPage();
-    }
-  };
+  useEffect(() => {
+    if (!isObjectView || !hasMore) return;
+    const onScroll = () => {
+      if (loadingMore || loadingRecords) return;
+      const scrollBottom = window.innerHeight + window.scrollY;
+      if (document.documentElement.scrollHeight - scrollBottom < 140) {
+        loadNextPage();
+      }
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, [hasMore, isObjectView, loadNextPage, loadingMore, loadingRecords]);
 
   const handleApplyFields = (newFields) => {
+    if (!selectedObject) return;
     setSelectedFields(newFields);
     loadFirstPage(selectedObject, newFields);
   };
@@ -213,6 +276,7 @@ export default function App() {
     setAuth({ authenticated: false, user: null, instanceUrl: null });
     setRecords([]);
     setDescribeData(null);
+    setActiveView('Home');
   };
 
   const showToast = (msg) => {
@@ -222,19 +286,20 @@ export default function App() {
 
   const handleModalSuccess = (action, affectedRecord) => {
     setModalState(null);
+    if (!selectedObject) return;
 
     if (action === 'create') {
-      showToast(`${selectedObject} created successfully.`);
+      showToast(`${selectedObject} created`);
       loadFirstPage(selectedObject, selectedFields);
     } else if (action === 'edit' && affectedRecord) {
       setRecords((prev) =>
         prev.map((row) => (row.Id === affectedRecord.Id ? { ...row, ...affectedRecord } : row))
       );
-      showToast(`${selectedObject} updated successfully.`);
+      showToast(`${selectedObject} updated`);
     } else if (action === 'delete' && affectedRecord) {
       setRecords((prev) => prev.filter((row) => row.Id !== affectedRecord.Id));
       setTotalCount((prev) => (typeof prev === 'number' ? Math.max(0, prev - 1) : prev));
-      showToast(`${selectedObject} deleted successfully.`);
+      showToast(`${selectedObject} deleted`);
     }
   };
 
@@ -297,129 +362,132 @@ export default function App() {
     );
   }
 
+  const userName = auth.user?.displayName || auth.user?.username || 'Salesforce User';
+
   return (
     <div className="app-shell">
-      <header className="topbar">
-        <div className="brand">
-          <div className="brand-icon">
-            <Cloud size={22} />
-          </div>
-          <div>
-            <h1>Salesforce CRUD Explorer</h1>
-            <p>Standard Objects Manager</p>
-          </div>
-        </div>
-
-        <div className="user-bar">
-          <div className="user-chip" title={auth.instanceUrl || ''}>
-            <span className="dot-online" />
-            <span>{auth.user?.displayName || auth.user?.username || 'Connected'}</span>
-            {auth.instanceUrl && (
-              <span className="muted-sm mono">
-                · {auth.instanceUrl.replace(/^https?:\/\//, '')}
-              </span>
-            )}
-          </div>
-          <button type="button" className="btn btn-secondary btn-sm" onClick={handleLogout}>
-            <LogOut size={15} />
-            Logout
-          </button>
-        </div>
-      </header>
-
-      <main className="main-container">
-          {toast && (
-            <div className="alert alert-success">
-              <span>{toast}</span>
+      <div className="workspace-frame">
+        <header className="topbar">
+          <div className="brand">
+            <div className="brand-logo-box">
+              <SalesforceLogo />
             </div>
-          )}
-
-          {error && (
-            <div className="alert alert-error">
-              <span>{error}</span>
-              <button type="button" className="btn btn-ghost btn-xs" onClick={() => setError('')}>
-                Dismiss
-              </button>
+            <div>
+              <h1>Salesforce CRUD Explorer</h1>
+              <p>Standard objects manager</p>
             </div>
-          )}
-
-          <section className="toolbar-card">
-            <div className="object-picker">
-              <label htmlFor="sf-object-select">Salesforce Standard Object</label>
-              <select
-                id="sf-object-select"
-                className="input select-object"
-                value={selectedObject}
-                onChange={(e) => setSelectedObject(e.target.value)}
-                disabled={loadingDescribe}
-              >
-                {STANDARD_OBJECTS.map((obj) => (
-                  <option key={obj} value={obj}>
-                    {obj}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="toolbar-actions">
-              {describeData && (
-                <FieldSelector
-                  allFields={describeData.fields}
-                  selectedFields={selectedFields}
-                  defaultFields={describeData.defaultFields}
-                  onApply={handleApplyFields}
-                />
-              )}
-
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => loadFirstPage(selectedObject, selectedFields)}
-                disabled={loadingRecords || loadingDescribe}
-              >
-                <RefreshCw size={15} className={loadingRecords ? 'spin' : ''} />
-                Refresh
-              </button>
-
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => setModalState({ mode: 'create', record: null })}
-                disabled={!describeData?.createable || loadingDescribe}
-              >
-                <Plus size={16} />
-                New {selectedObject}
-              </button>
-            </div>
-          </section>
-
-          <div className="stats-strip">
-            <div className="row-gap">
-              <Database size={15} />
-              <span>
-                Showing <strong>{records.length}</strong>
-                {typeof totalCount === 'number' ? ` of ${totalCount}` : ''} {selectedObject} records
-                · Displaying <strong>{selectedFields.length}</strong> fields
-              </span>
-            </div>
-            <span>Pagination: 20 records per scroll</span>
           </div>
 
-          <section className="table-card">
-            <div
-              className="table-scroll"
-              ref={scrollContainerRef}
-              onScroll={handleTableScroll}
+          <div className="user-bar">
+            <div className="user-chip">
+              <span className="user-avatar">{getInitials(userName)}</span>
+              <span className="user-name">{userName}</span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon-only"
+              onClick={handleLogout}
+              title="Logout"
+              aria-label="Logout"
             >
+              <LogOut size={16} />
+            </button>
+          </div>
+        </header>
+
+        <section className="toolbar-row">
+          <ObjectDropdown
+            value={activeView}
+            onChange={(nextView) => setActiveView(nextView)}
+            disabled={loadingDescribe}
+          />
+
+          {isObjectView && (
+            <>
+              <div className="search-input-wrap">
+                <Search size={16} className="search-icon" />
+                <input
+                  type="text"
+                  className="search-input"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={`Search ${selectedObject.toLowerCase()}s...`}
+                  aria-label={`Search ${selectedObject} records`}
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    className="search-clear"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Clear search"
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+              </div>
+
+              <div className="toolbar-actions">
+                {describeData && (
+                  <FieldSelector
+                    allFields={describeData.fields}
+                    selectedFields={selectedFields}
+                    defaultFields={describeData.defaultFields}
+                    onApply={handleApplyFields}
+                  />
+                )}
+
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-square"
+                  onClick={() => loadFirstPage(selectedObject, selectedFields)}
+                  disabled={loadingRecords || loadingDescribe}
+                  title="Refresh records"
+                  aria-label="Refresh records"
+                >
+                  <RefreshCw size={16} className={loadingRecords ? 'spin' : ''} />
+                </button>
+
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => setModalState({ mode: 'create', record: null })}
+                  disabled={!describeData?.createable || loadingDescribe}
+                >
+                  <Plus size={16} />
+                  <span>New {selectedObject.toLowerCase()}</span>
+                </button>
+              </div>
+            </>
+          )}
+        </section>
+
+        {error && (
+          <div className="alert alert-error">
+            <span>{error}</span>
+            <button type="button" className="btn btn-ghost btn-xs" onClick={() => setError('')}>
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {!isObjectView ? (
+          <HomeView userName={userName} onSelectObject={(obj) => setActiveView(obj)} />
+        ) : (
+          <section className="table-surface">
+            <div className="table-scroll">
               {loadingDescribe || loadingRecords ? (
                 <div className="center-spinner">
                   <Loader2 className="spin" size={24} />
                   <span>Loading {selectedObject} fields and records...</span>
                 </div>
-              ) : records.length === 0 ? (
+              ) : filteredRecords.length === 0 ? (
                 <div className="empty-state">
-                  <p>No {selectedObject} records found in your Salesforce org.</p>
-                  {describeData?.createable && (
+                  <p>
+                    {searchQuery
+                      ? `No ${selectedObject} records match "${searchQuery}".`
+                      : `No ${selectedObject} records found in your Salesforce org.`}
+                  </p>
+                  {!searchQuery && describeData?.createable && (
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
@@ -439,83 +507,106 @@ export default function App() {
                           {fieldMap.get(fieldName)?.label || fieldName}
                         </th>
                       ))}
-                      <th className="actions-col">Actions</th>
+                      <th className="actions-col sticky-col">Actions</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {records.map((rec) => (
+                    {filteredRecords.map((rec) => (
                       <tr key={rec.Id}>
-                        {selectedFields.map((fieldName) => {
+                        {selectedFields.map((fieldName, colIdx) => {
                           const meta = fieldMap.get(fieldName);
-                          const formatted = formatCellValue(rec[fieldName], meta);
+                          const rawValue = rec[fieldName];
+                          const formatted = formatCellValue(rawValue, meta);
+                          const isPicklist =
+                            meta?.type === 'picklist' && rawValue !== null && rawValue !== '';
+                          const isPhone =
+                            meta?.type === 'phone' && rawValue !== null && rawValue !== '';
+
                           return (
-                            <td key={fieldName} title={formatted}>
-                              {formatted}
+                            <td
+                              key={fieldName}
+                              title={formatted}
+                              className={colIdx === 0 ? 'primary-cell' : ''}
+                            >
+                              {isPicklist ? (
+                                <span className={`data-pill ${getPillClass(formatted)}`}>
+                                  {formatted}
+                                </span>
+                              ) : isPhone ? (
+                                <span className="phone-cell">
+                                  <Phone size={13} className="phone-icon" />
+                                  <span>{formatted}</span>
+                                </span>
+                              ) : (
+                                formatted
+                              )}
                             </td>
                           );
                         })}
-                        <td className="actions-col">
-                          <div className="row-actions">
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-xs"
-                              onClick={() => setModalState({ mode: 'view', record: rec })}
-                              title="View record"
-                            >
-                              <Eye size={13} />
-                              View
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-xs"
-                              disabled={!describeData?.updateable}
-                              onClick={() => setModalState({ mode: 'edit', record: rec })}
-                              title="Update record"
-                            >
-                              <Pencil size={13} />
-                              Edit
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-danger-outline btn-xs"
-                              disabled={!describeData?.deletable}
-                              onClick={() => setModalState({ mode: 'delete', record: rec })}
-                              title="Delete record"
-                            >
-                              <Trash2 size={13} />
-                              Delete
-                            </button>
-                          </div>
+                        <td className="actions-col sticky-col">
+                          <RowActionMenu
+                            canEdit={Boolean(describeData?.updateable)}
+                            canDelete={Boolean(describeData?.deletable)}
+                            onView={() => setModalState({ mode: 'view', record: rec })}
+                            onEdit={() => setModalState({ mode: 'edit', record: rec })}
+                            onDelete={() => setModalState({ mode: 'delete', record: rec })}
+                          />
                         </td>
                       </tr>
                     ))}
+
+                    {loadingMore &&
+                      Array.from({ length: 3 }).map((_, idx) => (
+                        <tr key={`skeleton-${idx}`} className="skeleton-row">
+                          {selectedFields.map((fieldName) => (
+                            <td key={fieldName}>
+                              <span className="skeleton-bar" />
+                            </td>
+                          ))}
+                          <td className="actions-col sticky-col">
+                            <span className="skeleton-bar skeleton-bar-sm" />
+                          </td>
+                        </tr>
+                      ))}
                   </tbody>
                 </table>
               )}
-
-              {!loadingRecords && records.length > 0 && (
-                <div ref={sentinelRef} className="scroll-sentinel">
-                  {loadingMore ? (
-                    <>
-                      <Loader2 className="spin" size={16} />
-                      <span>Loading next 20 records...</span>
-                    </>
-                  ) : hasMore ? (
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      onClick={loadNextPage}
-                    >
-                      Scroll to bottom or click to load next 20 records
-                    </button>
-                  ) : (
-                    <span>All {records.length} {selectedObject} records loaded.</span>
-                  )}
-                </div>
-              )}
             </div>
+
+            {!loadingRecords && records.length > 0 && (
+              <div ref={sentinelRef} className="table-footer">
+                <div className="footer-stats">
+                  <Database size={14} />
+                  <span>
+                    Showing <strong>{filteredRecords.length}</strong>
+                    {typeof totalCount === 'number'
+                      ? ` of ${totalCount} ${selectedObject.toLowerCase()}s`
+                      : ` ${selectedObject.toLowerCase()}s`}
+                    {loadingMore ? ', loading the next 20' : ''}
+                  </span>
+                </div>
+
+                {hasMore && !loadingMore && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-xs"
+                    onClick={loadNextPage}
+                  >
+                    Load next 20
+                  </button>
+                )}
+              </div>
+            )}
           </section>
-        </main>
+        )}
+      </div>
+
+      {toast && (
+        <div className="toast-pill" role="status">
+          <CheckCircle2 size={16} />
+          <span>{toast}</span>
+        </div>
+      )}
 
       {modalState && describeData && (
         <RecordModal
