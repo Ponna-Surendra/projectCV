@@ -59,21 +59,11 @@ export default function RowActionMenu({
   return (
     <div className="row-menu-wrap">
       <button
-        type="button"
-        className="btn-icon-action"
-        onClick={onView}
-        title="View record"
-        aria-label="View record"
-      >
-        <Eye size={15} />
-      </button>
-
-      <button
         ref={btnRef}
         type="button"
         className={`btn-icon-action ${open ? 'is-open' : ''}`}
         onClick={handleToggle}
-        title="More actions"
+        title="Actions"
         aria-label="Record actions"
         aria-expanded={open}
       >

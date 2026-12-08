@@ -1,6 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Cloud,
   Database,
   Loader2,
@@ -85,20 +87,18 @@ export default function App() {
   const [selectedFields, setSelectedFields] = useState([]);
   const [records, setRecords] = useState([]);
   const [totalCount, setTotalCount] = useState(null);
-  const [nextOffset, setNextOffset] = useState(0);
-  const [nextCursor, setNextCursor] = useState(null);
+  const [currentPage, setCurrentPage] = useState(0);
+  const [pageCursors, setPageCursors] = useState([null]);
   const [hasMore, setHasMore] = useState(false);
 
   const [loadingDescribe, setLoadingDescribe] = useState(false);
   const [loadingRecords, setLoadingRecords] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
   const [toast, setToast] = useState('');
 
   const [modalState, setModalState] = useState(null); // { mode, record }
 
-  const sentinelRef = useRef(null);
-  const isFetchingMoreRef = useRef(false);
+  const PAGE_SIZE = 20;
 
   const isObjectView = activeView !== 'Home';
   const selectedObject = isObjectView ? activeView : null;
@@ -134,25 +134,36 @@ export default function App() {
       .finally(() => setAuthLoading(false));
   }, []);
 
-  const loadFirstPage = useCallback(async (objectName, fieldsToLoad) => {
+  const loadPage = useCallback(async (objectName, fieldsToLoad, pageIndex = 0, cursors = [null]) => {
     setLoadingRecords(true);
     setError('');
-    setRecords([]);
-    setNextOffset(0);
-    setNextCursor(null);
-    setHasMore(false);
-    setTotalCount(null);
+    if (pageIndex === 0) {
+      setTotalCount(null);
+    }
+
+    const offset = pageIndex * PAGE_SIZE;
+    const cursor = cursors[pageIndex] || null;
 
     try {
       const res = await sfApi.listRecords(objectName, {
         fields: fieldsToLoad,
-        offset: 0,
+        offset,
+        cursorCreatedDate: cursor?.createdDate,
+        cursorId: cursor?.id,
       });
+
       setRecords(res.records || []);
-      setNextOffset(res.nextOffset || 0);
-      setNextCursor(res.nextCursor || null);
+      setCurrentPage(pageIndex);
       setHasMore(Boolean(res.hasMore));
-      setTotalCount(res.totalCount);
+      if (typeof res.totalCount === 'number') {
+        setTotalCount(res.totalCount);
+      }
+
+      const updatedCursors = [...cursors];
+      if (res.nextCursor) {
+        updatedCursors[pageIndex + 1] = res.nextCursor;
+      }
+      setPageCursors(updatedCursors);
     } catch (err) {
       if (err.status === 401) {
         setAuth((prev) => ({ ...prev, authenticated: false }));
@@ -171,6 +182,8 @@ export default function App() {
     setLoadingDescribe(true);
     setError('');
     setRecords([]);
+    setCurrentPage(0);
+    setPageCursors([null]);
 
     sfApi
       .describeObject(selectedObject)
@@ -178,7 +191,7 @@ export default function App() {
         if (cancelled) return;
         setDescribeData(desc);
         setSelectedFields(desc.defaultFields);
-        return loadFirstPage(selectedObject, desc.defaultFields);
+        return loadPage(selectedObject, desc.defaultFields, 0, [null]);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -194,81 +207,24 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [auth.authenticated, selectedObject, loadFirstPage]);
+  }, [auth.authenticated, selectedObject, loadPage]);
 
-  const loadNextPage = useCallback(async () => {
-    if (
-      !selectedObject ||
-      isFetchingMoreRef.current ||
-      !hasMore ||
-      loadingRecords ||
-      selectedFields.length < 5
-    ) {
-      return;
-    }
+  const handlePrevPage = () => {
+    if (!selectedObject || currentPage === 0 || loadingRecords) return;
+    loadPage(selectedObject, selectedFields, currentPage - 1, pageCursors);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
-    isFetchingMoreRef.current = true;
-    setLoadingMore(true);
-
-    try {
-      const res = await sfApi.listRecords(selectedObject, {
-        fields: selectedFields,
-        offset: nextOffset,
-        cursorCreatedDate: nextCursor?.createdDate,
-        cursorId: nextCursor?.id,
-      });
-
-      setRecords((prev) => {
-        const existingIds = new Set(prev.map((r) => r.Id));
-        const incoming = (res.records || []).filter((r) => !existingIds.has(r.Id));
-        return [...prev, ...incoming];
-      });
-      setNextOffset(res.nextOffset || nextOffset);
-      setNextCursor(res.nextCursor || null);
-      setHasMore(Boolean(res.hasMore));
-    } catch (err) {
-      setError(err.message || 'Failed to load next 20 records');
-    } finally {
-      isFetchingMoreRef.current = false;
-      setLoadingMore(false);
-    }
-  }, [hasMore, loadingRecords, nextCursor, nextOffset, selectedFields, selectedObject]);
-
-  // Full-page scroll pagination: load next 20 records when scrolling near bottom
-  useEffect(() => {
-    const sentinel = sentinelRef.current;
-    if (!isObjectView || !sentinel || !hasMore) return;
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries[0]?.isIntersecting) {
-          loadNextPage();
-        }
-      },
-      { root: null, rootMargin: '120px', threshold: 0.05 }
-    );
-
-    observer.observe(sentinel);
-    return () => observer.disconnect();
-  }, [hasMore, isObjectView, loadNextPage, records.length]);
-
-  useEffect(() => {
-    if (!isObjectView || !hasMore) return;
-    const onScroll = () => {
-      if (loadingMore || loadingRecords) return;
-      const scrollBottom = window.innerHeight + window.scrollY;
-      if (document.documentElement.scrollHeight - scrollBottom < 140) {
-        loadNextPage();
-      }
-    };
-    window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
-  }, [hasMore, isObjectView, loadNextPage, loadingMore, loadingRecords]);
+  const handleNextPage = () => {
+    if (!selectedObject || !hasMore || loadingRecords) return;
+    loadPage(selectedObject, selectedFields, currentPage + 1, pageCursors);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   const handleApplyFields = (newFields) => {
     if (!selectedObject) return;
     setSelectedFields(newFields);
-    loadFirstPage(selectedObject, newFields);
+    loadPage(selectedObject, newFields, 0, [null]);
   };
 
   const handleLogout = async () => {
@@ -290,16 +246,20 @@ export default function App() {
 
     if (action === 'create') {
       showToast(`${selectedObject} created`);
-      loadFirstPage(selectedObject, selectedFields);
+      loadPage(selectedObject, selectedFields, 0, [null]);
     } else if (action === 'edit' && affectedRecord) {
       setRecords((prev) =>
         prev.map((row) => (row.Id === affectedRecord.Id ? { ...row, ...affectedRecord } : row))
       );
       showToast(`${selectedObject} updated`);
     } else if (action === 'delete' && affectedRecord) {
-      setRecords((prev) => prev.filter((row) => row.Id !== affectedRecord.Id));
+      const remainingOnPage = records.filter((row) => row.Id !== affectedRecord.Id);
+      setRecords(remainingOnPage);
       setTotalCount((prev) => (typeof prev === 'number' ? Math.max(0, prev - 1) : prev));
       showToast(`${selectedObject} deleted`);
+      if (remainingOnPage.length === 0 && currentPage > 0) {
+        loadPage(selectedObject, selectedFields, currentPage - 1, pageCursors);
+      }
     }
   };
 
@@ -439,7 +399,7 @@ export default function App() {
                 <button
                   type="button"
                   className="btn btn-secondary btn-square"
-                  onClick={() => loadFirstPage(selectedObject, selectedFields)}
+                  onClick={() => loadPage(selectedObject, selectedFields, 0, [null])}
                   disabled={loadingRecords || loadingDescribe}
                   title="Refresh records"
                   aria-label="Refresh records"
@@ -471,7 +431,7 @@ export default function App() {
         )}
 
         {!isObjectView ? (
-          <HomeView userName={userName} onSelectObject={(obj) => setActiveView(obj)} />
+          <HomeView userName={userName} />
         ) : (
           <section className="table-surface">
             <div className="table-scroll">
@@ -555,46 +515,47 @@ export default function App() {
                       </tr>
                     ))}
 
-                    {loadingMore &&
-                      Array.from({ length: 3 }).map((_, idx) => (
-                        <tr key={`skeleton-${idx}`} className="skeleton-row">
-                          {selectedFields.map((fieldName) => (
-                            <td key={fieldName}>
-                              <span className="skeleton-bar" />
-                            </td>
-                          ))}
-                          <td className="actions-col sticky-col">
-                            <span className="skeleton-bar skeleton-bar-sm" />
-                          </td>
-                        </tr>
-                      ))}
                   </tbody>
                 </table>
               )}
             </div>
 
             {!loadingRecords && records.length > 0 && (
-              <div ref={sentinelRef} className="table-footer">
+              <div className="table-footer">
                 <div className="footer-stats">
                   <Database size={14} />
                   <span>
-                    Showing <strong>{filteredRecords.length}</strong>
+                    Showing{' '}
+                    <strong>
+                      {currentPage * PAGE_SIZE + 1}–{currentPage * PAGE_SIZE + filteredRecords.length}
+                    </strong>
                     {typeof totalCount === 'number'
                       ? ` of ${totalCount} ${selectedObject.toLowerCase()}s`
                       : ` ${selectedObject.toLowerCase()}s`}
-                    {loadingMore ? ', loading the next 20' : ''}
                   </span>
                 </div>
 
-                {hasMore && !loadingMore && (
+                <div className="pagination-controls">
                   <button
                     type="button"
-                    className="btn btn-ghost btn-xs"
-                    onClick={loadNextPage}
+                    className="btn btn-secondary btn-sm"
+                    onClick={handlePrevPage}
+                    disabled={currentPage === 0 || loadingRecords}
                   >
-                    Load next 20
+                    <ChevronLeft size={15} />
+                    <span>Prev</span>
                   </button>
-                )}
+                  <span className="page-indicator">Page {currentPage + 1}</span>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={handleNextPage}
+                    disabled={!hasMore || loadingRecords}
+                  >
+                    <span>Next</span>
+                    <ChevronRight size={15} />
+                  </button>
+                </div>
               </div>
             )}
           </section>
