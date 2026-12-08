@@ -1,13 +1,12 @@
 import crypto from 'crypto';
 import { Router } from 'express';
 import { config } from '../config.js';
-import { SalesforceApiError, sfRequest } from '../salesforceClient.js';
+import { SalesforceApiError, refreshAccessToken, sfRequest } from '../salesforceClient.js';
 
 const router = Router();
 
 const AGENT_API_BASE = 'https://api.salesforce.com/einstein/ai-agent/v1';
 const resolvedAgentCache = new Map();
-let clientCredTokenCache = null;
 
 function requireAuth(req, res, next) {
   if (!req.session?.sf?.accessToken) {
@@ -17,41 +16,6 @@ function requireAuth(req, res, next) {
 }
 
 router.use(requireAuth);
-
-async function getAgentAccessToken(req) {
-  if (clientCredTokenCache && Date.now() < clientCredTokenCache.expiresAt) {
-    return clientCredTokenCache.accessToken;
-  }
-
-  try {
-    const body = new URLSearchParams({
-      grant_type: 'client_credentials',
-      client_id: config.sfClientId,
-      client_secret: config.sfClientSecret,
-    });
-
-    const resp = await fetch(`${config.sfLoginUrl}/services/oauth2/token`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: body.toString(),
-    });
-
-    if (resp.ok) {
-      const data = await resp.json();
-      if (data?.access_token) {
-        clientCredTokenCache = {
-          accessToken: data.access_token,
-          expiresAt: Date.now() + 20 * 60 * 1000,
-        };
-        return data.access_token;
-      }
-    }
-  } catch {
-    // Fallback to logged-in user OAuth access token below
-  }
-
-  return req.session.sf.accessToken;
-}
 
 async function resolveAgentInfo(req) {
   const configured = config.sfAgentId;
@@ -73,7 +37,7 @@ async function resolveAgentInfo(req) {
 
   if (defs.length === 0) {
     throw new SalesforceApiError(
-      'No Agentforce BotDefinition (0Xx...) found in this org. Create and Activate an Agentforce Service Agent in Setup → Agents.',
+      'No Agentforce BotDefinition (0Xx...) found in this org. Activate your Agent in Setup → Agents.',
       404
     );
   }
@@ -90,16 +54,8 @@ async function resolveAgentInfo(req) {
   }
 
   const customDefs = defs.filter((d) => d.DeveloperName !== 'Copilot_for_Salesforce');
-  if (customDefs.length === 0) {
-    throw new SalesforceApiError(
-      'Only "Agentforce (Default)" (Copilot_for_Salesforce) was found, which does not support external Agent API. Create & Activate an "Agentforce Service Agent" (0Xx...) in Setup → Agents.',
-      404
-    );
-  }
-
-  const preferred =
-    customDefs.find((d) => activeDefIds.has(d.Id)) ||
-    customDefs[0];
+  const pool = customDefs.length > 0 ? customDefs : defs;
+  const preferred = pool.find((d) => activeDefIds.has(d.Id)) || pool[0];
 
   const info = {
     agentId: preferred.Id,
@@ -116,7 +72,12 @@ async function resolveAgentInfo(req) {
   return info;
 }
 
-async function agentApiFetch(url, token, options = {}) {
+async function agentApiFetch(req, url, options = {}, retried = false) {
+  const token = req.session?.sf?.accessToken;
+  if (!token) {
+    throw new SalesforceApiError('Not authenticated with Salesforce', 401);
+  }
+
   const resp = await fetch(url, {
     method: options.method || 'POST',
     headers: {
@@ -126,6 +87,22 @@ async function agentApiFetch(url, token, options = {}) {
     },
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
+
+  if (resp.status === 401 && !retried && req.session?.sf?.refreshToken) {
+    try {
+      const refreshed = await refreshAccessToken(req.session.sf.refreshToken);
+      req.session.sf.accessToken = refreshed.access_token;
+      if (refreshed.instance_url) {
+        req.session.sf.instanceUrl = refreshed.instance_url;
+      }
+      await new Promise((resolve, reject) => {
+        req.session.save((err) => (err ? reject(err) : resolve()));
+      });
+      return agentApiFetch(req, url, options, true);
+    } catch {
+      throw new SalesforceApiError('Salesforce session expired. Please log out and log in again.', 401);
+    }
+  }
 
   if (resp.status === 204) return null;
 
@@ -142,6 +119,7 @@ async function agentApiFetch(url, token, options = {}) {
       parsed?.message ||
       parsed?.error_description ||
       parsed?.error ||
+      (text && text.trim()) ||
       `Salesforce Agent API failed (${resp.status})`;
     throw new SalesforceApiError(msg, resp.status, parsed);
   }
@@ -173,10 +151,10 @@ router.post('/session', async (req, res, next) => {
   try {
     const agentInfo = await resolveAgentInfo(req);
     const { agentId, label, isActive } = agentInfo;
-    const token = await getAgentAccessToken(req);
     const externalSessionKey = crypto.randomUUID();
     const tz = req.body?.tz || 'Asia/Kolkata';
 
+    // Employee Agents require bypassUser: false and the logged-in user's OAuth token
     const sessionPayload = {
       externalSessionKey,
       instanceConfig: {
@@ -186,34 +164,31 @@ router.post('/session', async (req, res, next) => {
       streamingCapabilities: {
         chunkTypes: ['Text'],
       },
-      bypassUser: true,
+      bypassUser: false,
     };
-
-    const startWithToken = (baseUrl, authToken) =>
-      agentApiFetch(`${baseUrl}/agents/${agentId}/sessions`, authToken, {
-        method: 'POST',
-        body: sessionPayload,
-      });
 
     let data;
     try {
-      data = await startWithToken(AGENT_API_BASE, token);
+      data = await agentApiFetch(req, `${AGENT_API_BASE}/agents/${agentId}/sessions`, {
+        method: 'POST',
+        body: sessionPayload,
+      });
     } catch (err) {
-      if (err.status === 401 || err.status === 403) {
-        clientCredTokenCache = null;
-        data = await startWithToken(AGENT_API_BASE, req.session.sf.accessToken);
-      } else if (err.status === 404) {
-        // Retry once against org instanceUrl in case tenant routing requires it
+      if (err.status === 404) {
         try {
-          data = await startWithToken(
-            `${req.session.sf.instanceUrl}/einstein/ai-agent/v1`,
-            token
+          data = await agentApiFetch(
+            req,
+            `${req.session.sf.instanceUrl}/einstein/ai-agent/v1/agents/${agentId}/sessions`,
+            {
+              method: 'POST',
+              body: sessionPayload,
+            }
           );
         } catch (fallbackErr) {
           if (fallbackErr.status === 404) {
             const activeNote = isActive ? 'Active' : 'NOT Active';
             throw new SalesforceApiError(
-              `Agentforce API 404 for "${label}" (${agentId}, status: ${activeNote}). Ensure the agent is Activated, set as a Service Agent, and linked to your External Client App under Connections in Agentforce Builder (with chatbot_api & sfap_api scopes).`,
+              `Employee Agent "${label}" (${agentId}, ${activeNote}) returned 404 from Salesforce Agent API. Please Logout and Login again so your token includes the new chatbot_api & sfap_api scopes, and verify your External Client App is added under Connections on the agent in Agentforce Builder.`,
               404,
               fallbackErr.details
             );
@@ -242,7 +217,6 @@ router.post('/message', async (req, res, next) => {
       throw new SalesforceApiError('sessionId and message text are required.', 400);
     }
 
-    const token = await getAgentAccessToken(req);
     const payload = {
       message: {
         sequenceId: Number(sequenceId) || 1,
@@ -252,27 +226,14 @@ router.post('/message', async (req, res, next) => {
       variables: [],
     };
 
-    let data;
-    try {
-      data = await agentApiFetch(`${AGENT_API_BASE}/sessions/${encodeURIComponent(sessionId)}/messages`, token, {
+    const data = await agentApiFetch(
+      req,
+      `${AGENT_API_BASE}/sessions/${encodeURIComponent(sessionId)}/messages`,
+      {
         method: 'POST',
         body: payload,
-      });
-    } catch (err) {
-      if (err.status === 401 || err.status === 403) {
-        clientCredTokenCache = null;
-        data = await agentApiFetch(
-          `${AGENT_API_BASE}/sessions/${encodeURIComponent(sessionId)}/messages`,
-          req.session.sf.accessToken,
-          {
-            method: 'POST',
-            body: payload,
-          }
-        );
-      } else {
-        throw err;
       }
-    }
+    );
 
     res.json({
       reply: extractAgentReply(data?.messages) || 'No response received from Agentforce.',
@@ -285,10 +246,9 @@ router.post('/message', async (req, res, next) => {
 
 router.delete('/session/:sessionId', async (req, res) => {
   try {
-    const token = await getAgentAccessToken(req);
     await agentApiFetch(
+      req,
       `${AGENT_API_BASE}/sessions/${encodeURIComponent(req.params.sessionId)}`,
-      token,
       { method: 'DELETE' }
     );
   } catch {
