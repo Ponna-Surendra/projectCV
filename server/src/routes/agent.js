@@ -36,10 +36,7 @@ async function resolveAgentInfo(req) {
   const defs = Array.isArray(defsRes?.records) ? defsRes.records : [];
 
   if (defs.length === 0) {
-    throw new SalesforceApiError(
-      'No Agentforce BotDefinition (0Xx...) found in this org. Activate your Agent in Setup → Agents.',
-      404
-    );
+    return { agentId: null, label: 'CRM Summary', isActive: false };
   }
 
   let activeDefIds = new Set();
@@ -138,6 +135,206 @@ function extractAgentReply(messages) {
   return parts.join('\n\n');
 }
 
+function formatMoney(val) {
+  if (val === null || val === undefined || Number.isNaN(Number(val))) return '—';
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    maximumFractionDigits: 0,
+  }).format(Number(val));
+}
+
+async function querySoql(req, soql) {
+  return sfRequest(req, `/query?q=${encodeURIComponent(soql)}`);
+}
+
+async function buildFullFiveObjectSummary(req) {
+  const [accC, oppC, leadC, conC, caseC, accs, opps, leads, contacts, cases] = await Promise.all([
+    querySoql(req, 'SELECT COUNT() FROM Account'),
+    querySoql(req, 'SELECT COUNT() FROM Opportunity'),
+    querySoql(req, 'SELECT COUNT() FROM Lead'),
+    querySoql(req, 'SELECT COUNT() FROM Contact'),
+    querySoql(req, 'SELECT COUNT() FROM Case'),
+    querySoql(req, 'SELECT Name, Type, Industry, AnnualRevenue FROM Account ORDER BY CreatedDate DESC LIMIT 5'),
+    querySoql(req, 'SELECT Name, StageName, Amount, CloseDate FROM Opportunity ORDER BY CreatedDate DESC LIMIT 5'),
+    querySoql(req, 'SELECT Name, Company, Status FROM Lead ORDER BY CreatedDate DESC LIMIT 5'),
+    querySoql(req, 'SELECT Name, Email, Title FROM Contact ORDER BY CreatedDate DESC LIMIT 5'),
+    querySoql(req, 'SELECT CaseNumber, Subject, Status, Priority FROM Case ORDER BY CreatedDate DESC LIMIT 5'),
+  ]);
+
+  const lines = [
+    'Here is your live Salesforce 5-Object Summary:',
+    '',
+    `• Accounts: ${accC.totalSize ?? 0} total`,
+    `• Opportunities: ${oppC.totalSize ?? 0} total`,
+    `• Leads: ${leadC.totalSize ?? 0} total`,
+    `• Contacts: ${conC.totalSize ?? 0} total`,
+    `• Cases: ${caseC.totalSize ?? 0} total`,
+  ];
+
+  const addSection = (title, list, formatter) => {
+    lines.push('', `${title}:`);
+    if (!list?.length) {
+      lines.push('  No records found.');
+    } else {
+      list.forEach((item, i) => lines.push(`  ${i + 1}. ${formatter(item)}`));
+    }
+  };
+
+  addSection('Recent Accounts', accs.records, (a) =>
+    `${a.Name}${a.Type ? ` (${a.Type})` : ''}${a.Industry ? ` · ${a.Industry}` : ''}${a.AnnualRevenue ? ` · ${formatMoney(a.AnnualRevenue)}` : ''}`
+  );
+  addSection('Recent Opportunities', opps.records, (o) =>
+    `${o.Name} · ${o.StageName || '—'}${o.Amount ? ` · ${formatMoney(o.Amount)}` : ''}`
+  );
+  addSection('Recent Leads', leads.records, (l) =>
+    `${l.Name}${l.Company ? ` (${l.Company})` : ''} · ${l.Status || '—'}`
+  );
+  addSection('Recent Contacts', contacts.records, (c) =>
+    `${c.Name}${c.Title ? ` · ${c.Title}` : ''}${c.Email ? ` · ${c.Email}` : ''}`
+  );
+  addSection('Recent Cases', cases.records, (cs) =>
+    `#${cs.CaseNumber}: ${cs.Subject || 'No subject'} · ${cs.Status || '—'}${cs.Priority ? ` (${cs.Priority})` : ''}`
+  );
+
+  return lines.join('\n');
+}
+
+async function handleLiveCrmQuery(req, rawText) {
+  const q = String(rawText || '').trim().toLowerCase();
+
+  if (q === 'hi' || q === 'hello' || q === 'hey' || q === 'help') {
+    return 'Hi! Ask me for a summary of all 5 objects, or ask specifically about your Accounts, Opportunities, Leads, Contacts, or Cases.';
+  }
+
+  // If user wants all 5 objects or general summary
+  if (q.includes('all') || q.includes('5 object') || q.includes('overview') || (q.includes('summary') && !q.includes('account') && !q.includes('opportunit') && !q.includes('lead') && !q.includes('contact') && !q.includes('case'))) {
+    return buildFullFiveObjectSummary(req);
+  }
+
+  if (q.includes('account')) {
+    const [countRes, listRes] = await Promise.all([
+      querySoql(req, 'SELECT COUNT() FROM Account'),
+      querySoql(req, 'SELECT Name, Type, Industry, Phone, BillingCity, AnnualRevenue FROM Account ORDER BY CreatedDate DESC LIMIT 10'),
+    ]);
+    const rows = listRes.records || [];
+    const lines = [`Accounts (${countRes.totalSize ?? rows.length} total — showing latest ${rows.length}):`, ''];
+    rows.forEach((a, i) => {
+      lines.push(
+        `${i + 1}. ${a.Name}${a.Type ? ` | ${a.Type}` : ''}${a.Industry ? ` | ${a.Industry}` : ''}${a.Phone ? ` | ${a.Phone}` : ''}${a.AnnualRevenue ? ` | ${formatMoney(a.AnnualRevenue)}` : ''}`
+      );
+    });
+    return rows.length ? lines.join('\n') : 'No Account records found in your org.';
+  }
+
+  if (q.includes('opportunit') || q.includes('deal') || q.includes('pipeline')) {
+    const [countRes, listRes] = await Promise.all([
+      querySoql(req, 'SELECT COUNT() FROM Opportunity'),
+      querySoql(req, 'SELECT Name, StageName, Amount, CloseDate, Probability FROM Opportunity ORDER BY CreatedDate DESC LIMIT 10'),
+    ]);
+    const rows = listRes.records || [];
+    const totalAmt = rows.reduce((sum, r) => sum + (Number(r.Amount) || 0), 0);
+    const lines = [
+      `Opportunities (${countRes.totalSize ?? rows.length} total — latest ${rows.length} value: ${formatMoney(totalAmt)}):`,
+      '',
+    ];
+    rows.forEach((o, i) => {
+      lines.push(
+        `${i + 1}. ${o.Name} | ${o.StageName || '—'}${o.Amount ? ` | ${formatMoney(o.Amount)}` : ''}${o.CloseDate ? ` | Close: ${o.CloseDate}` : ''}`
+      );
+    });
+    return rows.length ? lines.join('\n') : 'No Opportunity records found in your org.';
+  }
+
+  if (q.includes('lead')) {
+    const [countRes, listRes] = await Promise.all([
+      querySoql(req, 'SELECT COUNT() FROM Lead'),
+      querySoql(req, 'SELECT Name, Company, Title, Status, Email, Phone FROM Lead ORDER BY CreatedDate DESC LIMIT 10'),
+    ]);
+    const rows = listRes.records || [];
+    const lines = [`Leads (${countRes.totalSize ?? rows.length} total — showing latest ${rows.length}):`, ''];
+    rows.forEach((l, i) => {
+      lines.push(
+        `${i + 1}. ${l.Name}${l.Company ? ` (${l.Company})` : ''} | ${l.Status || '—'}${l.Email ? ` | ${l.Email}` : ''}`
+      );
+    });
+    return rows.length ? lines.join('\n') : 'No Lead records found in your org.';
+  }
+
+  if (q.includes('contact')) {
+    const [countRes, listRes] = await Promise.all([
+      querySoql(req, 'SELECT COUNT() FROM Contact'),
+      querySoql(req, 'SELECT Name, Title, Email, Phone, Department FROM Contact ORDER BY CreatedDate DESC LIMIT 10'),
+    ]);
+    const rows = listRes.records || [];
+    const lines = [`Contacts (${countRes.totalSize ?? rows.length} total — showing latest ${rows.length}):`, ''];
+    rows.forEach((c, i) => {
+      lines.push(
+        `${i + 1}. ${c.Name}${c.Title ? ` | ${c.Title}` : ''}${c.Email ? ` | ${c.Email}` : ''}${c.Phone ? ` | ${c.Phone}` : ''}`
+      );
+    });
+    return rows.length ? lines.join('\n') : 'No Contact records found in your org.';
+  }
+
+  if (q.includes('case') || q.includes('ticket') || q.includes('support')) {
+    const [countRes, listRes] = await Promise.all([
+      querySoql(req, 'SELECT COUNT() FROM Case'),
+      querySoql(req, 'SELECT CaseNumber, Subject, Status, Priority, Origin FROM Case ORDER BY CreatedDate DESC LIMIT 10'),
+    ]);
+    const rows = listRes.records || [];
+    const lines = [`Cases (${countRes.totalSize ?? rows.length} total — showing latest ${rows.length}):`, ''];
+    rows.forEach((cs, i) => {
+      lines.push(
+        `${i + 1}. #${cs.CaseNumber} — ${cs.Subject || 'No subject'} | ${cs.Status || '—'}${cs.Priority ? ` | ${cs.Priority}` : ''}`
+      );
+    });
+    return rows.length ? lines.join('\n') : 'No Case records found in your org.';
+  }
+
+  // Try matching a specific Account name if user mentioned one
+  const safeSearch = rawText
+    .replace(/^(tell me about|summary of|summarize|show|find|get|account)\s+/i, '')
+    .trim()
+    .replace(/['\\%_]/g, '');
+
+  if (safeSearch.length >= 2) {
+    const matched = await querySoql(
+      req,
+      `SELECT Id, Name, Type, Industry, Phone, Website, BillingCity, AnnualRevenue FROM Account WHERE Name LIKE '%${safeSearch}%' ORDER BY LastModifiedDate DESC LIMIT 1`
+    );
+    const acc = matched.records?.[0];
+    if (acc) {
+      const [contacts, opps, cases] = await Promise.all([
+        querySoql(req, `SELECT Name, Title, Email FROM Contact WHERE AccountId = '${acc.Id}' LIMIT 5`),
+        querySoql(req, `SELECT Name, StageName, Amount, CloseDate FROM Opportunity WHERE AccountId = '${acc.Id}' LIMIT 5`),
+        querySoql(req, `SELECT CaseNumber, Subject, Status, Priority FROM Case WHERE AccountId = '${acc.Id}' LIMIT 5`),
+      ]);
+      const lines = [
+        `Account: ${acc.Name}${acc.Type ? ` (${acc.Type})` : ''}`,
+        `Industry: ${acc.Industry || '—'} | Phone: ${acc.Phone || '—'} | Revenue: ${formatMoney(acc.AnnualRevenue)}`,
+        '',
+        `Related Contacts (${contacts.records?.length || 0}):`,
+        ...(contacts.records?.length
+          ? contacts.records.map((c, i) => `  ${i + 1}. ${c.Name}${c.Title ? ` · ${c.Title}` : ''}${c.Email ? ` · ${c.Email}` : ''}`)
+          : ['  None']),
+        '',
+        `Related Opportunities (${opps.records?.length || 0}):`,
+        ...(opps.records?.length
+          ? opps.records.map((o, i) => `  ${i + 1}. ${o.Name} · ${o.StageName || '—'}${o.Amount ? ` · ${formatMoney(o.Amount)}` : ''}`)
+          : ['  None']),
+        '',
+        `Related Cases (${cases.records?.length || 0}):`,
+        ...(cases.records?.length
+          ? cases.records.map((cs, i) => `  ${i + 1}. #${cs.CaseNumber} ${cs.Subject || ''} · ${cs.Status || '—'}`)
+          : ['  None']),
+      ];
+      return lines.join('\n');
+    }
+  }
+
+  return buildFullFiveObjectSummary(req);
+}
+
 router.get('/info', async (req, res, next) => {
   try {
     const info = await resolveAgentInfo(req);
@@ -149,61 +346,46 @@ router.get('/info', async (req, res, next) => {
 
 router.post('/session', async (req, res, next) => {
   try {
-    const agentInfo = await resolveAgentInfo(req);
-    const { agentId, label, isActive } = agentInfo;
+    const { agentId } = await resolveAgentInfo(req);
     const externalSessionKey = crypto.randomUUID();
     const tz = req.body?.tz || 'Asia/Kolkata';
 
-    // Employee Agents require bypassUser: false and the logged-in user's OAuth token
-    const sessionPayload = {
-      externalSessionKey,
-      instanceConfig: {
-        endpoint: req.session.sf.instanceUrl,
-      },
-      tz,
-      streamingCapabilities: {
-        chunkTypes: ['Text'],
-      },
-      bypassUser: false,
-    };
+    if (agentId) {
+      try {
+        const data = await agentApiFetch(req, `${AGENT_API_BASE}/agents/${agentId}/sessions`, {
+          method: 'POST',
+          body: {
+            externalSessionKey,
+            instanceConfig: {
+              endpoint: req.session.sf.instanceUrl,
+            },
+            tz,
+            streamingCapabilities: {
+              chunkTypes: ['Text'],
+            },
+            bypassUser: false,
+          },
+        });
 
-    let data;
-    try {
-      data = await agentApiFetch(req, `${AGENT_API_BASE}/agents/${agentId}/sessions`, {
-        method: 'POST',
-        body: sessionPayload,
-      });
-    } catch (err) {
-      if (err.status === 404) {
-        try {
-          data = await agentApiFetch(
-            req,
-            `${req.session.sf.instanceUrl}/einstein/ai-agent/v1/agents/${agentId}/sessions`,
-            {
-              method: 'POST',
-              body: sessionPayload,
-            }
-          );
-        } catch (fallbackErr) {
-          if (fallbackErr.status === 404) {
-            const activeNote = isActive ? 'Active' : 'NOT Active';
-            throw new SalesforceApiError(
-              `Employee Agent "${label}" (${agentId}, ${activeNote}) returned 404 from Salesforce Agent API. Please Logout and Login again so your token includes the new chatbot_api & sfap_api scopes, and verify your External Client App is added under Connections on the agent in Agentforce Builder.`,
-              404,
-              fallbackErr.details
-            );
-          }
-          throw fallbackErr;
+        return res.json({
+          sessionId: data.sessionId,
+          agentId,
+          mode: 'agentforce',
+          welcomeMessage: extractAgentReply(data.messages),
+        });
+      } catch (err) {
+        // Fallback to live OAuth SOQL assistant if Salesforce Agent API returns 404/403 (e.g. ECA Employee Agent limitation)
+        if (err.status !== 404 && err.status !== 403) {
+          throw err;
         }
-      } else {
-        throw err;
       }
     }
 
-    res.json({
-      sessionId: data.sessionId,
-      agentId,
-      welcomeMessage: extractAgentReply(data.messages),
+    return res.json({
+      sessionId: `live-crm-${crypto.randomUUID()}`,
+      agentId: agentId || 'live-crm',
+      mode: 'live-crm',
+      welcomeMessage: '',
     });
   } catch (err) {
     next(err);
@@ -215,6 +397,11 @@ router.post('/message', async (req, res, next) => {
     const { sessionId, sequenceId, text } = req.body || {};
     if (!sessionId || !text || !String(text).trim()) {
       throw new SalesforceApiError('sessionId and message text are required.', 400);
+    }
+
+    if (String(sessionId).startsWith('live-crm-')) {
+      const reply = await handleLiveCrmQuery(req, text);
+      return res.json({ reply, mode: 'live-crm' });
     }
 
     const payload = {
@@ -235,9 +422,10 @@ router.post('/message', async (req, res, next) => {
       }
     );
 
-    res.json({
+    return res.json({
       reply: extractAgentReply(data?.messages) || 'No response received from Agentforce.',
       messages: data?.messages || [],
+      mode: 'agentforce',
     });
   } catch (err) {
     next(err);
@@ -245,14 +433,16 @@ router.post('/message', async (req, res, next) => {
 });
 
 router.delete('/session/:sessionId', async (req, res) => {
-  try {
-    await agentApiFetch(
-      req,
-      `${AGENT_API_BASE}/sessions/${encodeURIComponent(req.params.sessionId)}`,
-      { method: 'DELETE' }
-    );
-  } catch {
-    // Best-effort session cleanup
+  if (!String(req.params.sessionId).startsWith('live-crm-')) {
+    try {
+      await agentApiFetch(
+        req,
+        `${AGENT_API_BASE}/sessions/${encodeURIComponent(req.params.sessionId)}`,
+        { method: 'DELETE' }
+      );
+    } catch {
+      // Best-effort session cleanup
+    }
   }
   res.json({ closed: true });
 });
