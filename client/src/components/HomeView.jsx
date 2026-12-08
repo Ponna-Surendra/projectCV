@@ -2,13 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Bot, Loader2, RotateCcw, Send, User } from 'lucide-react';
 import { agentApi } from '../api.js';
 
-const QUICK_PROMPTS = [
-  'Give me a summary of all 5 objects',
-  'Summarize recent Accounts',
-  'Show open Opportunities summary',
-  'Summarize recent Leads and Cases',
-];
-
 export default function HomeView({ userName }) {
   const [input, setInput] = useState('');
   const [messages, setMessages] = useState([]);
@@ -21,7 +14,7 @@ export default function HomeView({ userName }) {
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, sending]);
+  }, [messages, sending, error]);
 
   const sendPrompt = async (promptText) => {
     const trimmed = promptText.trim();
@@ -48,7 +41,6 @@ export default function HomeView({ userName }) {
       try {
         msgRes = await agentApi.sendMessage(activeSessionId, nextSeq, trimmed);
       } catch (err) {
-        // Retry once with a fresh session if the previous session expired
         if (err.status === 404 || err.status === 410) {
           const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata';
           const fresh = await agentApi.startSession(tz);
@@ -88,33 +80,68 @@ export default function HomeView({ userName }) {
     setError('');
   };
 
+  const hasChat = messages.length > 0 || sending || Boolean(error);
+
   return (
     <div className="home-view">
-      <div className="home-greeting-bar">
-        <span className="home-greeting">Welcome, {userName || 'User'}</span>
+      <section className="agent-hero-card">
         {messages.length > 0 && (
           <button
             type="button"
-            className="btn btn-secondary btn-sm"
+            className="agent-reset-btn"
             onClick={handleResetChat}
             disabled={sending}
+            title="Start new chat"
           >
-            <RotateCcw size={14} />
+            <RotateCcw size={13} />
             <span>New Chat</span>
           </button>
         )}
-      </div>
 
-      <section className="agent-hero-card">
         <div className="agent-hero-header">
           <span className="agent-hero-icon" aria-hidden="true">
             <Bot size={22} />
           </span>
           <h2>How can I help you?</h2>
         </div>
+
         <p className="agent-hero-subtitle">
-          Ask about your accounts, opportunities, leads, contacts, or cases
+          {userName ? `Welcome, ${userName} · ` : ''}Ask about your accounts, opportunities, leads, contacts, or cases
         </p>
+
+        {hasChat && (
+          <div className="agent-inner-chat" aria-live="polite">
+            {messages.map((msg) => (
+              <div
+                key={msg.id}
+                className={`chat-row ${msg.role === 'user' ? 'is-user' : 'is-agent'}`}
+              >
+                <div className={`chat-avatar ${msg.role === 'user' ? 'is-user' : 'is-agent'}`}>
+                  {msg.role === 'user' ? <User size={14} /> : <Bot size={14} />}
+                </div>
+                <div className={`chat-bubble ${msg.role === 'user' ? 'is-user' : 'is-agent'}`}>
+                  {msg.text}
+                </div>
+              </div>
+            ))}
+
+            {sending && (
+              <div className="chat-row is-agent">
+                <div className="chat-avatar is-agent">
+                  <Bot size={14} />
+                </div>
+                <div className="chat-bubble is-agent is-typing">
+                  <Loader2 size={14} className="spin" />
+                  <span>Agentforce is thinking...</span>
+                </div>
+              </div>
+            )}
+
+            {error && <div className="agent-inline-error">{error}</div>}
+
+            <div ref={chatEndRef} />
+          </div>
+        )}
 
         <form className="agent-pill-form" onSubmit={handleSubmit}>
           <input
@@ -136,54 +163,6 @@ export default function HomeView({ userName }) {
           </button>
         </form>
       </section>
-
-      <div className="agent-quick-prompts">
-        {QUICK_PROMPTS.map((q) => (
-          <button
-            key={q}
-            type="button"
-            className="agent-prompt-chip"
-            onClick={() => sendPrompt(q)}
-            disabled={sending}
-          >
-            {q}
-          </button>
-        ))}
-      </div>
-
-      {error && <div className="alert alert-error">{error}</div>}
-
-      {(messages.length > 0 || sending) && (
-        <section className="agent-chat-thread" aria-live="polite">
-          {messages.map((msg) => (
-            <div
-              key={msg.id}
-              className={`chat-row ${msg.role === 'user' ? 'is-user' : 'is-agent'}`}
-            >
-              <div className={`chat-avatar ${msg.role === 'user' ? 'is-user' : 'is-agent'}`}>
-                {msg.role === 'user' ? <User size={15} /> : <Bot size={15} />}
-              </div>
-              <div className={`chat-bubble ${msg.role === 'user' ? 'is-user' : 'is-agent'}`}>
-                {msg.text}
-              </div>
-            </div>
-          ))}
-
-          {sending && (
-            <div className="chat-row is-agent">
-              <div className="chat-avatar is-agent">
-                <Bot size={15} />
-              </div>
-              <div className="chat-bubble is-agent is-typing">
-                <Loader2 size={15} className="spin" />
-                <span>Agentforce is thinking...</span>
-              </div>
-            </div>
-          )}
-
-          <div ref={chatEndRef} />
-        </section>
-      )}
     </div>
   );
 }

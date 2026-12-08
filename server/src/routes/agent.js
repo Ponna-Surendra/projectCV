@@ -19,7 +19,6 @@ function requireAuth(req, res, next) {
 router.use(requireAuth);
 
 async function getAgentAccessToken(req) {
-  // Prefer Client Credentials token if enabled on the External Client App
   if (clientCredTokenCache && Date.now() < clientCredTokenCache.expiresAt) {
     return clientCredTokenCache.accessToken;
   }
@@ -54,16 +53,16 @@ async function getAgentAccessToken(req) {
   return req.session.sf.accessToken;
 }
 
-async function resolveAgentId(req) {
+async function resolveAgentInfo(req) {
   const configured = config.sfAgentId;
   if (configured && configured.startsWith('0Xx')) {
-    return configured;
+    return { agentId: configured, label: configured, isActive: true };
   }
 
   const instanceUrl = req.session.sf.instanceUrl;
   const cached = resolvedAgentCache.get(instanceUrl);
   if (cached && Date.now() - cached.fetchedAt < 5 * 60 * 1000) {
-    return cached.agentId;
+    return cached.info;
   }
 
   const defsRes = await sfRequest(
@@ -74,7 +73,7 @@ async function resolveAgentId(req) {
 
   if (defs.length === 0) {
     throw new SalesforceApiError(
-      'No activated Agentforce BotDefinition (0Xx...) was found in this Salesforce org. Activate your Service Agent in Setup → Agents first.',
+      'No Agentforce BotDefinition (0Xx...) found in this org. Create and Activate an Agentforce Service Agent in Setup → Agents.',
       404
     );
   }
@@ -90,19 +89,31 @@ async function resolveAgentId(req) {
     // Ignore if BotVersion query isn't accessible
   }
 
-  // Prefer active non-Copilot_for_Salesforce (Service Agent) BotDefinition
+  const customDefs = defs.filter((d) => d.DeveloperName !== 'Copilot_for_Salesforce');
+  if (customDefs.length === 0) {
+    throw new SalesforceApiError(
+      'Only "Agentforce (Default)" (Copilot_for_Salesforce) was found, which does not support external Agent API. Create & Activate an "Agentforce Service Agent" (0Xx...) in Setup → Agents.',
+      404
+    );
+  }
+
   const preferred =
-    defs.find((d) => activeDefIds.has(d.Id) && d.DeveloperName !== 'Copilot_for_Salesforce') ||
-    defs.find((d) => d.DeveloperName !== 'Copilot_for_Salesforce') ||
-    defs.find((d) => activeDefIds.has(d.Id)) ||
-    defs[0];
+    customDefs.find((d) => activeDefIds.has(d.Id)) ||
+    customDefs[0];
+
+  const info = {
+    agentId: preferred.Id,
+    developerName: preferred.DeveloperName,
+    label: preferred.MasterLabel || preferred.DeveloperName,
+    isActive: activeDefIds.has(preferred.Id),
+  };
 
   resolvedAgentCache.set(instanceUrl, {
-    agentId: preferred.Id,
+    info,
     fetchedAt: Date.now(),
   });
 
-  return preferred.Id;
+  return info;
 }
 
 async function agentApiFetch(url, token, options = {}) {
@@ -149,51 +160,66 @@ function extractAgentReply(messages) {
   return parts.join('\n\n');
 }
 
+router.get('/info', async (req, res, next) => {
+  try {
+    const info = await resolveAgentInfo(req);
+    res.json(info);
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.post('/session', async (req, res, next) => {
   try {
-    const agentId = await resolveAgentId(req);
+    const agentInfo = await resolveAgentInfo(req);
+    const { agentId, label, isActive } = agentInfo;
     const token = await getAgentAccessToken(req);
     const externalSessionKey = crypto.randomUUID();
     const tz = req.body?.tz || 'Asia/Kolkata';
 
+    const sessionPayload = {
+      externalSessionKey,
+      instanceConfig: {
+        endpoint: req.session.sf.instanceUrl,
+      },
+      tz,
+      streamingCapabilities: {
+        chunkTypes: ['Text'],
+      },
+      bypassUser: true,
+    };
+
+    const startWithToken = (baseUrl, authToken) =>
+      agentApiFetch(`${baseUrl}/agents/${agentId}/sessions`, authToken, {
+        method: 'POST',
+        body: sessionPayload,
+      });
+
     let data;
     try {
-      data = await agentApiFetch(`${AGENT_API_BASE}/agents/${agentId}/sessions`, token, {
-        method: 'POST',
-        body: {
-          externalSessionKey,
-          instanceConfig: {
-            endpoint: req.session.sf.instanceUrl,
-          },
-          tz,
-          streamingCapabilities: {
-            chunkTypes: ['Text'],
-          },
-          bypassUser: true,
-        },
-      });
+      data = await startWithToken(AGENT_API_BASE, token);
     } catch (err) {
-      // If cached client_credentials token failed (e.g. stale or missing scope), retry once with user session token
       if (err.status === 401 || err.status === 403) {
         clientCredTokenCache = null;
-        data = await agentApiFetch(
-          `${AGENT_API_BASE}/agents/${agentId}/sessions`,
-          req.session.sf.accessToken,
-          {
-            method: 'POST',
-            body: {
-              externalSessionKey,
-              instanceConfig: {
-                endpoint: req.session.sf.instanceUrl,
-              },
-              tz,
-              streamingCapabilities: {
-                chunkTypes: ['Text'],
-              },
-              bypassUser: true,
-            },
+        data = await startWithToken(AGENT_API_BASE, req.session.sf.accessToken);
+      } else if (err.status === 404) {
+        // Retry once against org instanceUrl in case tenant routing requires it
+        try {
+          data = await startWithToken(
+            `${req.session.sf.instanceUrl}/einstein/ai-agent/v1`,
+            token
+          );
+        } catch (fallbackErr) {
+          if (fallbackErr.status === 404) {
+            const activeNote = isActive ? 'Active' : 'NOT Active';
+            throw new SalesforceApiError(
+              `Agentforce API 404 for "${label}" (${agentId}, status: ${activeNote}). Ensure the agent is Activated, set as a Service Agent, and linked to your External Client App under Connections in Agentforce Builder (with chatbot_api & sfap_api scopes).`,
+              404,
+              fallbackErr.details
+            );
           }
-        );
+          throw fallbackErr;
+        }
       } else {
         throw err;
       }
