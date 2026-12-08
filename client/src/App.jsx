@@ -345,7 +345,7 @@ export default function App() {
             </div>
             <button
               type="button"
-              className="btn btn-secondary logout-box-btn"
+              className="btn logout-box-btn"
               onClick={handleLogout}
             >
               <LogOut size={15} />

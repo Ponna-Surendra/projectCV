@@ -126,18 +126,24 @@ body {
   height: 38px;
   padding: 0 14px;
   border-radius: 9px;
-  font-size: 0.84rem;
+  font-size: 0.85rem;
   font-weight: 600;
-  background: #ffffff;
-  border: 1px solid var(--border);
-  color: var(--text);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #dc2626;
+  white-space: nowrap;
+  flex-shrink: 0;
+  box-shadow: 0 1px 2px rgba(220, 38, 38, 0.06);
+}
+
+.logout-box-btn svg {
+  flex-shrink: 0;
 }
 
 .logout-box-btn:hover:not(:disabled) {
-  background: #fef2f2;
-  border-color: #fecaca;
-  color: var(--danger);
+  background: #fee2e2;
+  border-color: #fca5a5;
+  color: #b91c1c;
 }
 
 .login-wrapper {
