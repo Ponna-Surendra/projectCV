@@ -1,0 +1,12 @@
+{
+  "name": "salesforce-crud-explorer",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Salesforce OAuth 2.0 External Client App CRUD Web Application",
+  "scripts": {
+    "install:all": "npm --prefix server install && npm --prefix client install",
+    "dev:server": "npm --prefix server run dev",
+    "dev:client": "npm --prefix client run dev",
+    "dev": "node scripts/dev.js"
+  }
+}
