@@ -10,9 +10,9 @@ import authRoutes from './routes/auth.js';
 import salesforceRoutes from './routes/salesforce.js';
 import { SalesforceApiError } from './salesforceClient.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const clientDistPath = path.resolve(__dirname, '../../client/dist');
+const isServerless = Boolean(
+  process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT
+);
 
 const app = express();
 app.set('trust proxy', 1);
@@ -63,14 +63,18 @@ app.use((req, res, next) => {
 app.use('/auth', authRoutes);
 app.use('/api', salesforceRoutes);
 
-if (fs.existsSync(clientDistPath)) {
-  app.use(express.static(clientDistPath));
-  app.get('*', (req, res, next) => {
-    if (req.path.startsWith('/api/') || req.path.startsWith('/auth/')) {
-      return next();
-    }
-    return res.sendFile(path.join(clientDistPath, 'index.html'));
-  });
+if (!isServerless) {
+  const baseDir = import.meta?.url ? path.dirname(fileURLToPath(import.meta.url)) : process.cwd();
+  const clientDistPath = path.resolve(baseDir, '../../client/dist');
+  if (fs.existsSync(clientDistPath)) {
+    app.use(express.static(clientDistPath));
+    app.get('*', (req, res, next) => {
+      if (req.path.startsWith('/api/') || req.path.startsWith('/auth/')) {
+        return next();
+      }
+      return res.sendFile(path.join(clientDistPath, 'index.html'));
+    });
+  }
 }
 
 app.use((err, req, res, _next) => {
@@ -87,7 +91,6 @@ app.use((err, req, res, _next) => {
   });
 });
 
-const isServerless = Boolean(process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME);
 if (!isServerless) {
   validateConfig();
   app.listen(config.port, () => {
