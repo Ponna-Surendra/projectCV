@@ -46,6 +46,10 @@ export function buildAuthorizeUrl({ codeChallenge, state }) {
     params.set('scope', config.sfOAuthScopes);
   }
 
+  if (config.sfOAuthPrompt) {
+    params.set('prompt', config.sfOAuthPrompt);
+  }
+
   return `${config.sfLoginUrl}/services/oauth2/authorize?${params.toString()}`;
 }
 
