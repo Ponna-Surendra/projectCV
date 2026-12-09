@@ -763,17 +763,14 @@ tbody tr:hover td.sticky-col {
   gap: 8px;
 }
 
-.pagination-controls {
+.scroll-sentinel {
+  padding: 14px 16px;
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 8px;
-}
-
-.page-indicator {
   font-size: 0.82rem;
-  font-weight: 600;
-  color: var(--text);
-  padding: 0 6px;
+  color: var(--text-muted);
 }
 
 .toast-pill {
