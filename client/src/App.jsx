@@ -76,6 +76,7 @@ function SalesforceLogo() {
 
 export default function App() {
   const [authLoading, setAuthLoading] = useState(true);
+  const [loggingIn, setLoggingIn] = useState(false);
   const [auth, setAuth] = useState({ authenticated: false, user: null, instanceUrl: null });
   const [authError, setAuthError] = useState('');
 
@@ -100,6 +101,7 @@ export default function App() {
   const tableScrollRef = useRef(null);
   const sentinelRef = useRef(null);
   const isFetchingMoreRef = useRef(false);
+  const popupCleanupRef = useRef(null);
 
   const isObjectView = activeView !== 'Home';
   const selectedObject = isObjectView ? activeView : null;
@@ -122,9 +124,27 @@ export default function App() {
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
+    const sfPopup = params.get('sfPopup');
     const errParam = params.get('authError');
+
+    if (sfPopup) {
+      if (window.opener && !window.opener.closed) {
+        window.opener.postMessage(
+          {
+            type: 'sf-oauth-result',
+            success: sfPopup === 'success',
+            error: errParam || '',
+          },
+          window.location.origin
+        );
+      }
+      window.close();
+    }
+
     if (errParam) {
       setAuthError(errParam);
+    }
+    if (sfPopup || errParam) {
       window.history.replaceState({}, '', window.location.pathname);
     }
 
@@ -133,7 +153,75 @@ export default function App() {
       .then((status) => setAuth(status))
       .catch((err) => setAuthError(err.message || 'Unable to verify backend connection'))
       .finally(() => setAuthLoading(false));
+
+    return () => {
+      popupCleanupRef.current?.();
+    };
   }, []);
+
+  const handleSalesforceLogin = () => {
+    setAuthError('');
+    const width = 540;
+    const height = 680;
+    const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - width) / 2));
+    const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - height) / 2));
+
+    const popup = window.open(
+      authApi.getPopupLoginUrl(),
+      'sfOAuthLogin',
+      `width=${width},height=${height},left=${left},top=${top},resizable=yes,scrollbars=yes`
+    );
+
+    if (!popup || popup.closed) {
+      window.location.href = authApi.getLoginUrl();
+      return;
+    }
+
+    setLoggingIn(true);
+    popup.focus();
+
+    let finished = false;
+    const cleanup = () => {
+      window.removeEventListener('message', onMessage);
+      clearInterval(closedTimer);
+      popupCleanupRef.current = null;
+    };
+
+    const completeCheck = (explicitError = '') => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      if (explicitError) {
+        setAuthError(explicitError);
+        setLoggingIn(false);
+        return;
+      }
+      authApi
+        .getStatus()
+        .then((status) => {
+          setAuth(status);
+        })
+        .catch((err) => {
+          setAuthError(err.message || 'Unable to verify Salesforce sign-in');
+        })
+        .finally(() => setLoggingIn(false));
+    };
+
+    const onMessage = (event) => {
+      if (event.origin !== window.location.origin) return;
+      if (event.data?.type !== 'sf-oauth-result') return;
+      completeCheck(event.data.success ? '' : event.data.error || 'Salesforce login failed.');
+    };
+
+    const closedTimer = setInterval(() => {
+      if (popup.closed) {
+        setTimeout(() => completeCheck(), 250);
+      }
+    }, 500);
+
+    window.addEventListener('message', onMessage);
+    popupCleanupRef.current = cleanup;
+  };
 
   const loadFirstPage = useCallback(async (objectName, fieldsToLoad) => {
     setLoadingRecords(true);
@@ -329,10 +417,15 @@ export default function App() {
 
               {authError && <div className="alert alert-error">{authError}</div>}
 
-              <a className="btn btn-primary btn-lg login-cta" href={authApi.getLoginUrl()}>
-                <LogIn size={18} />
-                Login with Salesforce
-              </a>
+              <button
+                type="button"
+                className="btn btn-primary btn-lg login-cta"
+                onClick={handleSalesforceLogin}
+                disabled={loggingIn}
+              >
+                {loggingIn ? <Loader2 size={18} className="spin" /> : <LogIn size={18} />}
+                {loggingIn ? 'Completing Salesforce Login...' : 'Login with Salesforce'}
+              </button>
             </div>
           </div>
         </section>

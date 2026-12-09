@@ -12,9 +12,11 @@ const router = Router();
 
 router.get('/login', (req, res) => {
   const { codeVerifier, codeChallenge, state } = generatePkcePair();
+  const mode = req.query.mode === 'popup' ? 'popup' : 'redirect';
   req.session.oauthPending = {
     codeVerifier,
     state,
+    mode,
     createdAt: Date.now(),
   };
 
@@ -29,18 +31,23 @@ router.get('/login', (req, res) => {
 
 router.get('/callback', async (req, res) => {
   const { code, state, error, error_description: errorDescription } = req.query;
-
-  if (error) {
-    const msg = encodeURIComponent(errorDescription || error);
-    return res.redirect(`${config.frontendUrl}/?authError=${msg}`);
-  }
-
   const pending = req.session?.oauthPending;
+  const isPopup = pending?.mode === 'popup';
   delete req.session.oauthPending;
 
+  const buildErrorRedirect = (message) => {
+    const encoded = encodeURIComponent(message);
+    return isPopup
+      ? `${config.frontendUrl}/?sfPopup=error&authError=${encoded}`
+      : `${config.frontendUrl}/?authError=${encoded}`;
+  };
+
+  if (error) {
+    return res.redirect(buildErrorRedirect(errorDescription || error));
+  }
+
   if (!code || !pending || pending.state !== state) {
-    const msg = encodeURIComponent('Invalid or expired OAuth state. Please try logging in again.');
-    return res.redirect(`${config.frontendUrl}/?authError=${msg}`);
+    return res.redirect(buildErrorRedirect('Invalid or expired OAuth state. Please try logging in again.'));
   }
 
   try {
@@ -61,14 +68,12 @@ router.get('/callback', async (req, res) => {
 
     req.session.save((err) => {
       if (err) {
-        const msg = encodeURIComponent('Failed to persist authenticated session.');
-        return res.redirect(`${config.frontendUrl}/?authError=${msg}`);
+        return res.redirect(buildErrorRedirect('Failed to persist authenticated session.'));
       }
-      return res.redirect(config.frontendUrl);
+      return res.redirect(isPopup ? `${config.frontendUrl}/?sfPopup=success` : config.frontendUrl);
     });
   } catch (err) {
-    const msg = encodeURIComponent(err.message || 'OAuth token exchange failed');
-    return res.redirect(`${config.frontendUrl}/?authError=${msg}`);
+    return res.redirect(buildErrorRedirect(err.message || 'OAuth token exchange failed'));
   }
 });
 

@@ -28,6 +28,7 @@ async function request(path, options = {}) {
 
 export const authApi = {
   getLoginUrl: () => `${API_BASE}/auth/login`,
+  getPopupLoginUrl: () => `${API_BASE}/auth/login?mode=popup`,
   getStatus: () => request('/auth/status'),
   logout: () => request('/auth/logout', { method: 'POST' }),
 };
