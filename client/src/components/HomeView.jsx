@@ -25,6 +25,7 @@ export default function HomeView({ userName }) {
   const [input, setInput] = useState('');
   const [messages, setMessages] = useState([]);
   const [sessionId, setSessionId] = useState(null);
+  const [sessionMode, setSessionMode] = useState(null);
   const [sequenceId, setSequenceId] = useState(1);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
@@ -58,30 +59,42 @@ export default function HomeView({ userName }) {
 
     try {
       let activeSessionId = sessionId;
+      let activeMode = sessionMode;
       let nextSeq = sequenceId;
 
       if (!activeSessionId) {
         const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata';
         const sessionRes = await agentApi.startSession(tz);
         activeSessionId = sessionRes.sessionId;
+        activeMode = sessionRes.mode || null;
         setSessionId(activeSessionId);
+        setSessionMode(activeMode);
         nextSeq = 1;
       }
 
       let msgRes;
       try {
-        msgRes = await agentApi.sendMessage(activeSessionId, nextSeq, trimmed);
+        msgRes = await agentApi.sendMessage(activeSessionId, nextSeq, trimmed, activeMode);
       } catch (err) {
         if (err.status === 404 || err.status === 410) {
           const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata';
           const fresh = await agentApi.startSession(tz);
           activeSessionId = fresh.sessionId;
+          activeMode = fresh.mode || null;
           setSessionId(activeSessionId);
+          setSessionMode(activeMode);
           nextSeq = 1;
-          msgRes = await agentApi.sendMessage(activeSessionId, 1, trimmed);
+          msgRes = await agentApi.sendMessage(activeSessionId, 1, trimmed, activeMode);
         } else {
           throw err;
         }
+      }
+
+      if (msgRes.nextSessionId) {
+        setSessionId(msgRes.nextSessionId);
+      }
+      if (msgRes.mode) {
+        setSessionMode(msgRes.mode);
       }
 
       setSequenceId(nextSeq + 1);
@@ -113,6 +126,7 @@ export default function HomeView({ userName }) {
       agentApi.endSession(sessionId).catch(() => {});
     }
     setSessionId(null);
+    setSessionMode(null);
     setSequenceId(1);
     setMessages([]);
     setError('');

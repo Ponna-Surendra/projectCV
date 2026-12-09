@@ -6,6 +6,7 @@ import { SalesforceApiError, refreshAccessToken, sfRequest } from '../salesforce
 const router = Router();
 
 const AGENT_API_BASE = 'https://api.salesforce.com/einstein/ai-agent/v1';
+const ACTIONS_API_VERSION = 'v64.0';
 const resolvedAgentCache = new Map();
 
 function requireAuth(req, res, next) {
@@ -18,47 +19,86 @@ function requireAuth(req, res, next) {
 router.use(requireAuth);
 
 async function resolveAgentInfo(req) {
-  const configured = config.sfAgentId;
-  if (configured && configured.startsWith('0Xx')) {
-    return { agentId: configured, label: configured, isActive: true };
-  }
-
   const instanceUrl = req.session.sf.instanceUrl;
   const cached = resolvedAgentCache.get(instanceUrl);
   if (cached && Date.now() - cached.fetchedAt < 5 * 60 * 1000) {
     return cached.info;
   }
 
-  const defsRes = await sfRequest(
-    req,
-    `/query?q=${encodeURIComponent('SELECT Id, DeveloperName, MasterLabel FROM BotDefinition ORDER BY CreatedDate DESC')}`
-  );
-  const defs = Array.isArray(defsRes?.records) ? defsRes.records : [];
+  let agentId = config.sfAgentId?.startsWith('0Xx') ? config.sfAgentId : null;
+  let developerName = config.sfAgentApiName || null;
+  let label = developerName || 'CRM Summary Agent';
+  let isActive = false;
 
-  if (defs.length === 0) {
-    return { agentId: null, label: 'CRM Summary', isActive: false };
-  }
-
-  let activeDefIds = new Set();
+  // 1. Discover BotDefinition (ID + DeveloperName / API Name)
   try {
-    const verRes = await sfRequest(
+    const defsRes = await sfRequest(
       req,
-      `/query?q=${encodeURIComponent("SELECT BotDefinitionId FROM BotVersion WHERE Status = 'Active'")}`
+      `/query?q=${encodeURIComponent('SELECT Id, DeveloperName, MasterLabel FROM BotDefinition ORDER BY CreatedDate DESC')}`
     );
-    activeDefIds = new Set((verRes?.records || []).map((v) => v.BotDefinitionId));
+    const defs = Array.isArray(defsRes?.records) ? defsRes.records : [];
+
+    if (defs.length > 0) {
+      let activeDefIds = new Set();
+      try {
+        const verRes = await sfRequest(
+          req,
+          `/query?q=${encodeURIComponent("SELECT BotDefinitionId FROM BotVersion WHERE Status = 'Active'")}`
+        );
+        activeDefIds = new Set((verRes?.records || []).map((v) => v.BotDefinitionId));
+      } catch {
+        // Ignore if BotVersion isn't queryable
+      }
+
+      const customDefs = defs.filter((d) => d.DeveloperName !== 'Copilot_for_Salesforce');
+      const pool = customDefs.length > 0 ? customDefs : defs;
+      const preferred =
+        (agentId && defs.find((d) => d.Id === agentId)) ||
+        (developerName && defs.find((d) => d.DeveloperName === developerName)) ||
+        pool.find((d) => activeDefIds.has(d.Id)) ||
+        pool[0];
+
+      if (preferred) {
+        agentId = preferred.Id;
+        developerName = preferred.DeveloperName;
+        label = preferred.MasterLabel || preferred.DeveloperName;
+        isActive = activeDefIds.has(preferred.Id);
+      }
+    }
   } catch {
-    // Ignore if BotVersion query isn't accessible
+    // Continue to Actions API discovery below
   }
 
-  const customDefs = defs.filter((d) => d.DeveloperName !== 'Copilot_for_Salesforce');
-  const pool = customDefs.length > 0 ? customDefs : defs;
-  const preferred = pool.find((d) => activeDefIds.has(d.Id)) || pool[0];
+  // 2. Discover exact generateAiAgentResponse custom action name (Agent API Name)
+  let actionName = null;
+  try {
+    const actionsList = await sfRequest(
+      req,
+      `${instanceUrl}/services/data/${ACTIONS_API_VERSION}/actions/custom/generateAiAgentResponse`
+    );
+    const actions = Array.isArray(actionsList?.actions) ? actionsList.actions : [];
+    if (actions.length > 0) {
+      const matched =
+        (developerName && actions.find((a) => a.name === developerName)) ||
+        actions.find((a) => a.name !== 'Copilot_for_Salesforce') ||
+        actions[0];
+      if (matched?.name) {
+        actionName = matched.name;
+        if (!developerName) developerName = matched.name;
+        if (!label) label = matched.label || matched.name;
+      }
+    }
+  } catch {
+    // Fallback to developerName directly if listing isn't supported
+    actionName = developerName;
+  }
 
   const info = {
-    agentId: preferred.Id,
-    developerName: preferred.DeveloperName,
-    label: preferred.MasterLabel || preferred.DeveloperName,
-    isActive: activeDefIds.has(preferred.Id),
+    agentId,
+    developerName: developerName || actionName,
+    actionName: actionName || developerName,
+    label,
+    isActive,
   };
 
   resolvedAgentCache.set(instanceUrl, {
@@ -67,6 +107,54 @@ async function resolveAgentInfo(req) {
   });
 
   return info;
+}
+
+function extractActionReply(actionResult) {
+  const out = actionResult?.outputValues || {};
+  let raw = out.agentResponse ?? out.response ?? out.message ?? '';
+  if (typeof raw === 'string' && raw.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (typeof parsed?.value === 'string') {
+        raw = parsed.value;
+      } else if (typeof parsed?.message === 'string') {
+        raw = parsed.message;
+      }
+    } catch {
+      // Keep raw string if not valid JSON
+    }
+  }
+  return {
+    reply: String(raw || '').trim(),
+    sessionId: out.sessionId || null,
+  };
+}
+
+async function invokeAgentByApiName(req, agentApiName, userMessage, sessionId = null) {
+  const instanceUrl = req.session.sf.instanceUrl;
+  const input = { userMessage: String(userMessage).trim() };
+  if (sessionId && sessionId !== 'action-pending') {
+    input.sessionId = sessionId;
+  }
+
+  const results = await sfRequest(
+    req,
+    `${instanceUrl}/services/data/${ACTIONS_API_VERSION}/actions/custom/generateAiAgentResponse/${encodeURIComponent(agentApiName)}`,
+    {
+      method: 'POST',
+      body: { inputs: [input] },
+    }
+  );
+
+  const first = Array.isArray(results) ? results[0] : results;
+  if (!first?.isSuccess) {
+    const errMsg =
+      (Array.isArray(first?.errors) && first.errors[0]?.message) ||
+      'Salesforce Agent action failed to generate a response.';
+    throw new SalesforceApiError(errMsg, 400, first?.errors);
+  }
+
+  return extractActionReply(first);
 }
 
 async function agentApiFetch(req, url, options = {}, retried = false) {
@@ -207,7 +295,6 @@ async function handleLiveCrmQuery(req, rawText) {
     return 'Hi! Ask me for a summary of all 5 objects, or ask specifically about your Accounts, Opportunities, Leads, Contacts, or Cases.';
   }
 
-  // If user wants all 5 objects or general summary
   if (q.includes('all') || q.includes('5 object') || q.includes('overview') || (q.includes('summary') && !q.includes('account') && !q.includes('opportunit') && !q.includes('lead') && !q.includes('contact') && !q.includes('case'))) {
     return buildFullFiveObjectSummary(req);
   }
@@ -291,7 +378,6 @@ async function handleLiveCrmQuery(req, rawText) {
     return rows.length ? lines.join('\n') : 'No Case records found in your org.';
   }
 
-  // Try matching a specific Account name if user mentioned one
   const safeSearch = rawText
     .replace(/^(tell me about|summary of|summarize|show|find|get|account)\s+/i, '')
     .trim()
@@ -346,10 +432,31 @@ router.get('/info', async (req, res, next) => {
 
 router.post('/session', async (req, res, next) => {
   try {
-    const { agentId } = await resolveAgentInfo(req);
+    const { agentId, actionName, developerName } = await resolveAgentInfo(req);
+    const agentApiName = actionName || developerName;
     const externalSessionKey = crypto.randomUUID();
     const tz = req.body?.tz || 'Asia/Kolkata';
 
+    // Priority 1: Invoke Salesforce Agentforce directly by Agent API Name via Actions REST API
+    if (agentApiName) {
+      try {
+        await sfRequest(
+          req,
+          `${req.session.sf.instanceUrl}/services/data/${ACTIONS_API_VERSION}/actions/custom/generateAiAgentResponse/${encodeURIComponent(agentApiName)}`
+        );
+        return res.json({
+          sessionId: 'action-pending',
+          agentId,
+          agentApiName,
+          mode: 'agent-action',
+          welcomeMessage: '',
+        });
+      } catch {
+        // Fall through to external Agent API if Actions endpoint isn't exposed for this agent
+      }
+    }
+
+    // Priority 2: Salesforce Agent API v1
     if (agentId) {
       try {
         const data = await agentApiFetch(req, `${AGENT_API_BASE}/agents/${agentId}/sessions`, {
@@ -370,20 +477,22 @@ router.post('/session', async (req, res, next) => {
         return res.json({
           sessionId: data.sessionId,
           agentId,
+          agentApiName,
           mode: 'agentforce',
           welcomeMessage: extractAgentReply(data.messages),
         });
       } catch (err) {
-        // Fallback to live OAuth SOQL assistant if Salesforce Agent API returns 404/403 (e.g. ECA Employee Agent limitation)
         if (err.status !== 404 && err.status !== 403) {
           throw err;
         }
       }
     }
 
+    // Priority 3: Live OAuth SOQL 5-object assistant fallback
     return res.json({
       sessionId: `live-crm-${crypto.randomUUID()}`,
       agentId: agentId || 'live-crm',
+      agentApiName,
       mode: 'live-crm',
       welcomeMessage: '',
     });
@@ -402,6 +511,31 @@ router.post('/message', async (req, res, next) => {
     if (String(sessionId).startsWith('live-crm-')) {
       const reply = await handleLiveCrmQuery(req, text);
       return res.json({ reply, mode: 'live-crm' });
+    }
+
+    const { actionName, developerName } = await resolveAgentInfo(req);
+    const agentApiName = actionName || developerName;
+
+    // Handle generateAiAgentResponse Invocable Action (by Agent API Name)
+    if (
+      agentApiName &&
+      (sessionId === 'action-pending' || req.body?.mode === 'agent-action')
+    ) {
+      try {
+        const result = await invokeAgentByApiName(req, agentApiName, text, sessionId);
+        return res.json({
+          reply: result.reply || 'No response received from Salesforce Agent.',
+          nextSessionId: result.sessionId || sessionId,
+          mode: 'agent-action',
+        });
+      } catch (err) {
+        // If agent action fails at runtime, surface clear error or fall back cleanly
+        if (err.status === 404 || err.status === 403) {
+          const reply = await handleLiveCrmQuery(req, text);
+          return res.json({ reply, mode: 'live-crm' });
+        }
+        throw err;
+      }
     }
 
     const payload = {
@@ -433,11 +567,12 @@ router.post('/message', async (req, res, next) => {
 });
 
 router.delete('/session/:sessionId', async (req, res) => {
-  if (!String(req.params.sessionId).startsWith('live-crm-')) {
+  const sid = String(req.params.sessionId || '');
+  if (!sid.startsWith('live-crm-') && sid !== 'action-pending') {
     try {
       await agentApiFetch(
         req,
-        `${AGENT_API_BASE}/sessions/${encodeURIComponent(req.params.sessionId)}`,
+        `${AGENT_API_BASE}/sessions/${encodeURIComponent(sid)}`,
         { method: 'DELETE' }
       );
     } catch {
@@ -448,3 +583,4 @@ router.delete('/session/:sessionId', async (req, res) => {
 });
 
 export default router;
+  

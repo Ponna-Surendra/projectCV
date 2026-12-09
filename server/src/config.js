@@ -19,6 +19,7 @@ export const config = {
   sfApiVersion: (process.env.SF_API_VERSION || 'v61.0').trim(),
   sfOAuthScopes: (process.env.SF_OAUTH_SCOPES || '').trim(),
   sfAgentId: (process.env.SF_AGENT_ID || '1bYfj000000uT0vEAE').trim(),
+  sfAgentApiName: (process.env.SF_AGENT_API_NAME || '').trim(),
 };
 
 export function validateConfig() {

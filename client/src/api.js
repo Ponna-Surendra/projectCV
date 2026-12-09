@@ -70,10 +70,10 @@ export const agentApi = {
       method: 'POST',
       body: { tz },
     }),
-  sendMessage: (sessionId, sequenceId, text) =>
+  sendMessage: (sessionId, sequenceId, text, mode) =>
     request('/api/agent/message', {
       method: 'POST',
-      body: { sessionId, sequenceId, text },
+      body: { sessionId, sequenceId, text, mode },
     }),
   endSession: (sessionId) =>
     request(`/api/agent/session/${encodeURIComponent(sessionId)}`, {
